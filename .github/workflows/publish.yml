@@ -1,0 +1,71 @@
+# Publishes the crate to crates.io when a version that isn't published yet
+# lands on `release` (i.e. when a release PR is merged with a version bump).
+# Merges that don't bump the version in Cargo.toml do nothing.
+#
+# Needs the repository secret CARGO_REGISTRY_TOKEN: a crates.io API token with
+# the publish-new and publish-update scopes.
+#
+# Cost: one Linux job of about 1-2 minutes per push to `release`.
+
+name: Publish
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  # Never cancel a publish halfway; queue the next one instead.
+  cancel-in-progress: false
+
+permissions:
+  contents: write # to push the version tag
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+
+      - name: Read name and version
+        id: crate
+        timeout-minutes: 2
+        run: |
+          meta=$(cargo metadata --no-deps --format-version 1)
+          echo "name=$(jq -r '.packages[0].name' <<<"$meta")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r '.packages[0].version' <<<"$meta")" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already on crates.io
+        id: check
+        timeout-minutes: 1
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+            -A 'liquid-glass-rust publish workflow (github.com/edsonayllon/liquid-glass-rust)' \
+            "https://crates.io/api/v1/crates/${{ steps.crate.outputs.name }}/${{ steps.crate.outputs.version }}")
+          if [ "$status" = "200" ]; then
+            echo "${{ steps.crate.outputs.name }} ${{ steps.crate.outputs.version }} is already published; nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = "404" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::crates.io returned HTTP $status"
+            exit 1
+          fi
+
+      - name: Publish to crates.io
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 6
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+      - name: Tag the release
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 1
+        run: |
+          tag="v${{ steps.crate.outputs.version }}"
+          git tag "$tag"
+          git push origin "$tag"

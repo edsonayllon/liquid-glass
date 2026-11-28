@@ -88,6 +88,12 @@ cargo run --example winit_demo
 
 Contributions are welcome.
 
+## Releasing
+
+`main` is the integration branch. To release, bump `version` in `Cargo.toml` on `main`, open a PR from `main` into
+`release`, and merge it. The [publish workflow](.github/workflows/publish.yml) then publishes that version to crates.io
+and tags it `vX.Y.Z`. Merges that don't change the version publish nothing.
+
 ## Related projects
 
 - [`tauri-plugin-liquid-glass`](https://crates.io/crates/tauri-plugin-liquid-glass): Liquid Glass for Tauri windows.
