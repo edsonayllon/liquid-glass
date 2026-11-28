@@ -1,0 +1,47 @@
+# Checks a release PR before it's merged: the macOS code (cross-checked from
+# Linux, since `cargo publish` only builds the Linux side), clippy, and the
+# Linux build. The AppKit tests (tests/appkit.rs) need a Mac: run
+# `cargo test` locally before opening the PR.
+#
+# Runs only on pull requests into `release`, never on pushes to `main`.
+# Cost: one Linux job of about 2-4 minutes per push to an open release PR.
+
+name: Check
+
+on:
+  pull_request:
+    branches: [release]
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+
+      - name: Add the macOS targets
+        timeout-minutes: 2
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check the macOS code
+        timeout-minutes: 5
+        run: |
+          cargo check --locked --target aarch64-apple-darwin --lib
+          cargo check --locked --target x86_64-apple-darwin --lib
+
+      - name: Clippy (macOS code)
+        timeout-minutes: 3
+        run: cargo clippy --locked --target aarch64-apple-darwin --lib -- -D warnings
+
+      - name: Build on Linux
+        timeout-minutes: 3
+        run: cargo build --locked --lib

@@ -8,7 +8,7 @@
 # It only ever publishes from `release`: started by hand from any other branch
 # (the "Run workflow" picker defaults to `main`), the job is skipped.
 #
-# Cost: one Linux job of about 1-2 minutes per push to `release`.
+# Cost: one Linux job of about 2-3 minutes per push to `release`.
 
 name: Publish
 
@@ -29,7 +29,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 2
@@ -58,6 +58,19 @@ jobs:
             echo "::error::crates.io returned HTTP $status"
             exit 1
           fi
+
+      # `cargo publish` verifies the package by building it here on Linux,
+      # where everything under `cfg(target_os = "macos")` is left out. Check
+      # the macOS code too, since a published version can't be replaced.
+      - name: Add the macOS target
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 2
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Check the macOS code
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 4
+        run: cargo check --locked --target aarch64-apple-darwin --lib
 
       - name: Publish to crates.io
         if: steps.check.outputs.publish == 'true'
