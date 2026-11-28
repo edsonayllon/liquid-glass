@@ -4,7 +4,7 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSMenu, NSResponder, NSView,
 };
@@ -106,8 +106,10 @@ macro_rules! define_flipped_view {
                             // SAFETY: NSView implements every one of these
                             // NSResponder methods, taking one NSEvent.
                             let _: () = unsafe { msg_send![super(self), $selector: event] };
-                        } else if let Some(menu) = self.context_menu(event, MenuTrigger::$menu) {
-                            NSMenu::popUpContextMenu_withEvent_forView(&menu, event, self);
+                        } else if let Some((menu, owner)) =
+                            self.context_menu(event, MenuTrigger::$menu)
+                        {
+                            NSMenu::popUpContextMenu_withEvent_forView(&menu, event, &owner);
                         }
                     }
                 )*
@@ -130,12 +132,18 @@ define_flipped_view! {
 }
 
 impl FlippedView {
-    /// The menu `event` should open on this view, if any: its own, or else
-    /// the nearest one set on a view it sits in, e.g. on the glass view
-    /// (`Element::ns_view`) this is the content of. AppKit's own views find
-    /// it the same way, by passing an unhandled right-click to their
-    /// superview.
-    fn context_menu(&self, event: &NSEvent, trigger: MenuTrigger) -> Option<Retained<NSMenu>> {
+    /// The menu `event` should open, and the view it belongs to: this view's
+    /// own, or else the nearest one set on a view it sits in, e.g. on the
+    /// glass view (`Element::ns_view`) this is the content of. AppKit's own
+    /// views find it the same way, by passing an unhandled right-click to
+    /// their superview. The search stops at the overlay: the app's views
+    /// behind it don't get clicks that land on glass, so their menus don't
+    /// open either.
+    fn context_menu(
+        &self,
+        event: &NSEvent,
+        trigger: MenuTrigger,
+    ) -> Option<(Retained<NSMenu>, Retained<NSView>)> {
         let opens_menu = match trigger {
             MenuTrigger::Never => false,
             MenuTrigger::Always => true,
@@ -146,18 +154,20 @@ impl FlippedView {
         if !opens_menu {
             return None;
         }
-        if let Some(menu) = self.menuForEvent(event) {
-            return Some(menu);
-        }
-        // SAFETY: main thread (this is a MainThreadOnly view).
-        let mut view = unsafe { self.superview() }?;
+        let mut view: Retained<NSView> = Retained::into_super(self.retain());
         loop {
+            if view
+                .downcast_ref::<FlippedView>()
+                .is_some_and(|v| v.ivars().on_top)
+            {
+                return None; // the overlay
+            }
             // The window's frame view, the one view with no superview, isn't
-            // asked: its menus belong to the title bar.
-            // SAFETY: as above.
+            // asked either: its menus belong to the title bar.
+            // SAFETY: main thread (these are all views in this view's window).
             let parent = unsafe { view.superview() }?;
             if let Some(menu) = view.menuForEvent(event) {
-                return Some(menu);
+                return Some((menu, view));
             }
             view = parent;
         }

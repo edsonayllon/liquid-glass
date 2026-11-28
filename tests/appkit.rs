@@ -339,7 +339,12 @@ mod macos {
             "clicks in a glass group's gaps reach the renderer"
         );
 
-        // Glass without a menu: absorbed.
+        // Glass without a menu: absorbed, even when the app's view behind
+        // the overlay has a menu of its own.
+        let renderer_menu = NSMenu::new(mtm);
+        renderer_menu.setDelegate(Some(ProtocolObject::<dyn NSMenuDelegate>::from_ref(&*spy)));
+        // SAFETY: main thread; the menu outlives the view.
+        unsafe { renderer.setMenu(Some(&renderer_menu)) };
         click(NSEventType::RightMouseDown, 200.0, 250.0, none);
         click(NSEventType::LeftMouseDown, 200.0, 250.0, control);
         assert_eq!(counts(), ((2, 2), 0), "glass absorbs clicks");
