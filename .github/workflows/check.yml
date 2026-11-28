@@ -4,7 +4,8 @@
 # `cargo test` locally before opening the PR.
 #
 # Runs only on pull requests into `release`, never on pushes to `main`.
-# Cost: one Linux job of about 2-4 minutes per push to an open release PR.
+# Cost: one Linux job of under a minute (about 30 seconds measured) per push
+# to an open release PR.
 
 name: Check
 
