@@ -13,13 +13,20 @@ fn main() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(60));
         eprintln!("appkit tests: still running after 60 s; aborting");
-        std::process::exit(124);
+        extern "C" {
+            fn _exit(status: i32) -> !;
+        }
+        // SAFETY: _exit ends the process at once. Unlike exit, it runs no
+        // atexit handlers or static destructors, which would race with the
+        // main thread still inside AppKit.
+        unsafe { _exit(124) }
     });
     let mtm = liquid_glass::MainThreadMarker::new().expect("tests run on the main thread");
     objc2_app_kit::NSApplication::sharedApplication(mtm);
     macos::title_after_symbol_shows_title(mtm);
-    macos::title_without_symbol_leaves_image_position_alone(mtm);
+    macos::title_without_symbol_has_no_image_position(mtm);
     macos::callback_can_drop_its_own_button(mtm);
+    macos::dropped_elements_outlive_the_current_event(mtm);
     macos::class_names_carry_the_crate_version(mtm);
     macos::overlay_draws_above_later_renderer_layers(mtm);
     macos::glass_opens_its_menu_and_absorbs_other_clicks(mtm);
@@ -79,11 +86,10 @@ mod macos {
         );
     }
 
-    pub fn title_without_symbol_leaves_image_position_alone(mtm: MainThreadMarker) {
+    pub fn title_without_symbol_has_no_image_position(mtm: MainThreadMarker) {
         let b = GlassButton::new(mtm, "Play", || {});
-        let before = ns_button(&b).imagePosition();
         b.set_title("Pause");
-        assert_eq!(ns_button(&b).imagePosition(), before);
+        assert_eq!(ns_button(&b).imagePosition(), NSCellImagePosition::NoImage);
         assert_eq!(ns_button(&b).title().to_string(), "Pause");
     }
 
@@ -128,10 +134,19 @@ mod macos {
         host.addSubview(&renderer);
         assert!(z_position(overlay.ns_view()) > z_position(&renderer));
 
-        // If the host stops and restarts layer-backing, AppKit builds new
-        // layers, and the overlay's new one must still be in front.
+        // If the host stops and restarts layer-backing, the overlay must stay
+        // in front, whether or not AppKit gives it a new layer.
         let host = NSView::new(mtm);
+        host.setWantsLayer(true);
         let overlay = Overlay::attach_to_view(mtm, &host);
+        host.setWantsLayer(false);
+        host.setWantsLayer(true);
+        assert!(
+            z_position(overlay.ns_view()) > 0.0,
+            "the overlay stays in front when the host's layers are rebuilt"
+        );
+
+        // And when the overlay's own layer is replaced, the new one gets it.
         let first = layer_ptr(overlay.ns_view());
         overlay.ns_view().setWantsLayer(false);
         overlay.ns_view().setWantsLayer(true);
@@ -324,6 +339,28 @@ mod macos {
         );
 
         window.orderOut(None);
+    }
+
+    pub fn dropped_elements_outlive_the_current_event(mtm: MainThreadMarker) {
+        // Made in a pool of its own and drained, so nothing but the Label
+        // holds the view afterwards.
+        let (label, watch) = objc2::rc::autoreleasepool(|_| {
+            let label = liquid_glass::Label::new(mtm, "Bye");
+            let watch = objc2::rc::Weak::from_retained(&label.ns_view().retain());
+            (label, watch)
+        });
+        assert!(watch.load().is_some());
+        objc2::rc::autoreleasepool(|_| {
+            drop(label);
+            assert!(
+                watch.load().is_some(),
+                "a dropped element's view lives until the event ends"
+            );
+        });
+        assert!(
+            watch.load().is_none(),
+            "a dropped element's view is freed when the event ends"
+        );
     }
 
     /// Sets the flag when the closure's captured state is freed.
