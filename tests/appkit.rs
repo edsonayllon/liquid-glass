@@ -348,8 +348,10 @@ mod macos {
         // renderer. NSWindow intercepts a synthesized control-click before it
         // reaches any view (with or without a menu), so whether a real one
         // opens the menu needs a real click; here it must only stay absorbed.
+        // Set on the glass view itself, as an app would through
+        // `Element::ns_view`; the click lands on the view inside it.
         // SAFETY: main thread; the menu outlives the view.
-        unsafe { glass.content_view().setMenu(Some(&menu)) };
+        unsafe { glass.ns_view().setMenu(Some(&menu)) };
         click(NSEventType::RightMouseDown, 200.0, 250.0, none);
         assert_eq!(counts(), ((2, 2), 1), "right-click opens the glass's menu");
         click(NSEventType::LeftMouseDown, 200.0, 250.0, control);

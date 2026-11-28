@@ -130,7 +130,11 @@ define_flipped_view! {
 }
 
 impl FlippedView {
-    /// The menu `event` should open on this view, if any.
+    /// The menu `event` should open on this view, if any: its own, or else
+    /// the nearest one set on a view it sits in, e.g. on the glass view
+    /// (`Element::ns_view`) this is the content of. AppKit's own views find
+    /// it the same way, by passing an unhandled right-click to their
+    /// superview.
     fn context_menu(&self, event: &NSEvent, trigger: MenuTrigger) -> Option<Retained<NSMenu>> {
         let opens_menu = match trigger {
             MenuTrigger::Never => false,
@@ -139,10 +143,23 @@ impl FlippedView {
                 .modifierFlags()
                 .contains(NSEventModifierFlags::Control),
         };
-        if opens_menu {
-            self.menuForEvent(event)
-        } else {
-            None
+        if !opens_menu {
+            return None;
+        }
+        if let Some(menu) = self.menuForEvent(event) {
+            return Some(menu);
+        }
+        // SAFETY: main thread (this is a MainThreadOnly view).
+        let mut view = unsafe { self.superview() }?;
+        loop {
+            // The window's frame view, the one view with no superview, isn't
+            // asked: its menus belong to the title bar.
+            // SAFETY: as above.
+            let parent = unsafe { view.superview() }?;
+            if let Some(menu) = view.menuForEvent(event) {
+                return Some(menu);
+            }
+            view = parent;
         }
     }
 
