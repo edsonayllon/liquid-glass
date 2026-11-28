@@ -2,7 +2,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSCellImagePosition, NSControlBorderShape, NSImage, NSTintProminence,
     NSView,
@@ -26,9 +26,13 @@ define_class!(
     impl ActionTarget {
         #[unsafe(method(fire:))]
         fn fire(&self, _sender: Option<&AnyObject>) {
+            // The callback may drop its own GlassButton, which releases this
+            // target. Holding a reference for the call keeps the closure alive
+            // until it returns instead of relying on AppKit to retain it.
+            let this = self.retain();
             // Unwinding into Objective-C is undefined behavior, so a panicking
             // callback aborts instead.
-            if catch_unwind(AssertUnwindSafe(|| (self.ivars())())).is_err() {
+            if catch_unwind(AssertUnwindSafe(|| (this.ivars())())).is_err() {
                 eprintln!("liquid-glass: a button callback panicked; aborting");
                 std::process::abort();
             }
