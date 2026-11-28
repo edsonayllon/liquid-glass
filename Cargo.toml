@@ -1,0 +1,55 @@
+[package]
+name = "liquid-glass-rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Native macOS Liquid Glass UI elements (NSGlassEffectView, glass buttons) for any Rust window via raw-window-handle"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/edsonayllon/liquid-glass-rust"
+readme = "README.md"
+keywords = ["macos", "liquid-glass", "appkit", "gui", "native"]
+categories = ["gui", "os::macos-apis", "api-bindings"]
+exclude = ["/.github", "/docs"]
+
+[lib]
+name = "liquid_glass"
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[dependencies]
+raw-window-handle = { version = "0.6", features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSObject",
+    "NSString",
+    "NSGeometry",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSButton",
+    "NSButtonCell",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSGlassEffectView",
+    "NSGraphics",
+    "NSImage",
+    "NSResponder",
+    "NSText",
+    "NSTextField",
+    "NSTintProminence",
+    "NSView",
+    "NSVisualEffectView",
+] }
+
+[dev-dependencies]
+winit = "0.30"
+softbuffer = "0.4"

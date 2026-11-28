@@ -1,0 +1,143 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSBezelStyle, NSButton, NSCellImagePosition, NSControlBorderShape, NSImage, NSTintProminence,
+    NSView,
+};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+
+use super::{native_glass_available, ns_color, Element};
+use crate::{Color, Prominence, Shape};
+
+type Callback = Box<dyn Fn()>;
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements. The ivar is only read
+    // on the main thread, which `MainThreadOnly` enforces.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiquidGlassRust_0_1_ActionTarget"]
+    #[ivars = Callback]
+    struct ActionTarget;
+
+    impl ActionTarget {
+        #[unsafe(method(fire:))]
+        fn fire(&self, _sender: Option<&AnyObject>) {
+            // Unwinding into Objective-C is undefined behavior, so a panicking
+            // callback aborts instead.
+            if catch_unwind(AssertUnwindSafe(|| (self.ivars())())).is_err() {
+                eprintln!("liquid-glass-rust: a button callback panicked; aborting");
+                std::process::abort();
+            }
+        }
+    }
+);
+
+impl ActionTarget {
+    fn new(mtm: MainThreadMarker, callback: Callback) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(callback);
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// A native push button with the Liquid Glass bezel. On macOS before 26 it
+/// uses the standard push button bezel.
+pub struct GlassButton {
+    button: Retained<NSButton>,
+    // NSButton holds its target weakly, so the button keeps the callback alive.
+    _target: Retained<ActionTarget>,
+}
+
+impl GlassButton {
+    /// A button titled `title` that calls `on_click` on the main thread when
+    /// pressed.
+    pub fn new(mtm: MainThreadMarker, title: &str, on_click: impl Fn() + 'static) -> Self {
+        let target = ActionTarget::new(mtm, Box::new(on_click));
+        // SAFETY: `fire:` takes one object argument, as an action must, and
+        // `target` lives as long as the button through `_target`.
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(&target),
+                Some(sel!(fire:)),
+                mtm,
+            )
+        };
+        if native_glass_available() {
+            button.setBezelStyle(NSBezelStyle::Glass);
+        }
+        Self {
+            button,
+            _target: target,
+        }
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.button.setTitle(&NSString::from_str(title));
+    }
+
+    /// Shows an SF Symbol (e.g. `"play.fill"`, `"gearshape"`) beside the
+    /// title, or alone if the title is empty. Returns `false` if the symbol
+    /// doesn't exist on this system.
+    pub fn set_symbol(&self, name: &str) -> bool {
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            None,
+        );
+        self.button.setImage(image.as_deref());
+        self.button
+            .setImagePosition(if self.button.title().length() == 0 {
+                NSCellImagePosition::ImageOnly
+            } else {
+                NSCellImagePosition::ImageLeading
+            });
+        image.is_some()
+    }
+
+    /// How strongly the button shows its tint: [`Prominence::Primary`] for
+    /// the main action.
+    pub fn set_prominence(&self, prominence: Prominence) {
+        if self.button.respondsToSelector(sel!(setTintProminence:)) {
+            self.button.setTintProminence(match prominence {
+                Prominence::Automatic => NSTintProminence::Automatic,
+                Prominence::None => NSTintProminence::None,
+                Prominence::Primary => NSTintProminence::Primary,
+                Prominence::Secondary => NSTintProminence::Secondary,
+            });
+        }
+    }
+
+    pub fn set_shape(&self, shape: Shape) {
+        if self.button.respondsToSelector(sel!(setBorderShape:)) {
+            self.button.setBorderShape(match shape {
+                Shape::Automatic => NSControlBorderShape::Automatic,
+                Shape::Capsule => NSControlBorderShape::Capsule,
+                Shape::RoundedRectangle => NSControlBorderShape::RoundedRectangle,
+            });
+        }
+    }
+
+    /// The color used to tint the button. `None` uses the accent color.
+    pub fn set_tint(&self, color: Option<Color>) {
+        self.button.setBezelColor(color.map(ns_color).as_deref());
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.button.setEnabled(enabled);
+    }
+}
+
+impl Element for GlassButton {
+    fn ns_view(&self) -> &NSView {
+        &self.button
+    }
+}
+
+impl Drop for GlassButton {
+    fn drop(&mut self) {
+        self.button.removeFromSuperview();
+    }
+}
