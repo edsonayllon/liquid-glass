@@ -1,6 +1,5 @@
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, MainThreadMarker};
+use objc2::MainThreadMarker;
 use objc2_app_kit::NSView;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -21,7 +20,11 @@ impl Overlay {
     /// Attaches an overlay to any window that implements [`HasWindowHandle`]
     /// and has an AppKit handle (winit, eframe, tao, iced, Slint, SDL, ...).
     /// Native elements draw above the window's own content, including wgpu
-    /// (Metal) and OpenGL surfaces.
+    /// (Metal) and OpenGL surfaces, even ones created after the overlay.
+    ///
+    /// Clicks follow the view tree: if your toolkit adds views of its own to
+    /// the window after this (most draw into a layer and don't), attach the
+    /// overlay after it does, or those views get the clicks.
     pub fn attach(mtm: MainThreadMarker, window: &impl HasWindowHandle) -> Result<Self, Error> {
         let RawWindowHandle::AppKit(handle) = window.window_handle()?.as_raw() else {
             return Err(Error::NotAppKit);
@@ -37,9 +40,8 @@ impl Overlay {
 
     /// Attaches an overlay to an `NSView` you already have.
     pub fn attach_to_view(mtm: MainThreadMarker, host: &NSView) -> Self {
-        let view = FlippedView::filling(mtm, host, true);
+        let view = FlippedView::overlay(mtm, host);
         host.addSubview(&view);
-        keep_above_renderer(&view);
         Self { view }
     }
 
@@ -53,28 +55,6 @@ impl Overlay {
         &self.view
     }
 }
-
-/// Renderers draw into a layer they add to the host view's layer (softbuffer,
-/// wgpu and raw-window-metal all do). One created or recreated after the
-/// overlay, e.g. lazily on the first frame or after a lost GPU device, would
-/// otherwise sit in front of the overlay and hide every element. A sibling
-/// layer with a higher `zPosition` always draws in front, whatever order the
-/// layers were added in. Hit testing follows the view tree and is unaffected.
-fn keep_above_renderer(view: &NSView) {
-    view.setWantsLayer(true);
-    // SAFETY: a view with `wantsLayer` set has a CALayer, and `zPosition` is a
-    // CGFloat property of CALayer.
-    unsafe {
-        let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
-        if let Some(layer) = layer {
-            let _: () = msg_send![&*layer, setZPosition: OVERLAY_Z_POSITION];
-        }
-    }
-}
-
-/// Far above anything a renderer sets (they leave it at 0), and small enough
-/// that it doesn't disturb any perspective transform the host may use.
-const OVERLAY_Z_POSITION: f64 = 1000.0;
 
 impl Drop for Overlay {
     fn drop(&mut self) {

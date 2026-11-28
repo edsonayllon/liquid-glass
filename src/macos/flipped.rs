@@ -3,9 +3,10 @@
 //! click-absorbing.
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSResponder, NSView,
+    NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSMenu, NSResponder, NSView,
 };
 use objc2_foundation::{NSObject, NSPoint};
 
@@ -20,6 +21,17 @@ enum MenuTrigger {
     WithControl,
 }
 
+pub(crate) struct Ivars {
+    /// Clicks on the view itself (not on a subview) go to whatever is behind.
+    click_through: bool,
+    /// Draws in front of sibling layers added later (the overlay).
+    on_top: bool,
+}
+
+/// Far above anything a renderer sets (they leave it at 0), and small enough
+/// that it doesn't disturb any perspective transform the host may use.
+const ON_TOP_Z_POSITION: f64 = 1000.0;
+
 /// What a view's `hitTest:` should return when it mustn't catch clicks itself:
 /// `hit` (from the superclass), unless that's `view`, so clicks on empty areas
 /// go to whatever is behind.
@@ -30,15 +42,15 @@ pub(crate) fn hit_excluding_self(
     hit.filter(|v| !std::ptr::eq(&**v, view))
 }
 
-/// Declares `FlippedView` with one forwarding method per mouse event:
+/// Declares `FlippedView` with one handler per mouse event:
 /// `selector => rust_name, menu trigger;`.
 ///
 /// AppKit passes events a view doesn't handle (e.g. a click on a label or on
 /// bare glass) up to its superview and eventually to the renderer's view. A
 /// click-absorbing view stops them here, so clicking a glass panel doesn't
-/// also click the game or canvas behind it, except for a click that opens the
-/// view's own context menu, which AppKit handles. A click-through view
-/// forwards everything as usual.
+/// also click the game or canvas behind it. A click that opens the view's
+/// own context menu opens it here, and goes no further either. A
+/// click-through view forwards everything as usual.
 macro_rules! define_flipped_view {
     ($($selector:ident => $method:ident, $menu:ident;)*) => {
         define_class!(
@@ -47,8 +59,7 @@ macro_rules! define_flipped_view {
             #[unsafe(super(NSView, NSResponder, NSObject))]
             #[thread_kind = MainThreadOnly]
             #[name = class_name!("FlippedView")]
-            /// The ivar is whether the view is click-through.
-            #[ivars = bool]
+            #[ivars = Ivars]
             pub(crate) struct FlippedView;
 
             impl FlippedView {
@@ -63,22 +74,40 @@ macro_rules! define_flipped_view {
                 /// on empty areas.
                 #[unsafe(method_id(hitTest:))]
                 fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+                    // SAFETY: NSView's hitTest: takes a point and returns a view.
                     let hit: Option<Retained<NSView>> =
                         unsafe { msg_send![super(self), hitTest: point] };
-                    if *self.ivars() {
+                    if self.ivars().click_through {
                         hit_excluding_self(self, hit)
                     } else {
                         hit
                     }
                 }
 
+                /// AppKit calls this whenever it (re)creates the view's layer,
+                /// so the overlay stays in front even if the layer is replaced.
+                #[unsafe(method_id(makeBackingLayer))]
+                fn make_backing_layer(&self) -> Retained<AnyObject> {
+                    // SAFETY: NSView's makeBackingLayer returns a CALayer, and
+                    // zPosition is a CGFloat property of CALayer.
+                    unsafe {
+                        let layer: Retained<AnyObject> = msg_send![super(self), makeBackingLayer];
+                        if self.ivars().on_top {
+                            let _: () = msg_send![&*layer, setZPosition: ON_TOP_Z_POSITION];
+                        }
+                        layer
+                    }
+                }
+
                 $(
                     #[unsafe(method($selector:))]
                     fn $method(&self, event: &NSEvent) {
-                        if self.passes_on(event, MenuTrigger::$menu) {
+                        if self.ivars().click_through {
                             // SAFETY: NSView implements every one of these
                             // NSResponder methods, taking one NSEvent.
                             let _: () = unsafe { msg_send![super(self), $selector: event] };
+                        } else if let Some(menu) = self.context_menu(event, MenuTrigger::$menu) {
+                            NSMenu::popUpContextMenu_withEvent_forView(&menu, event, self);
                         }
                     }
                 )*
@@ -101,22 +130,33 @@ define_flipped_view! {
 }
 
 impl FlippedView {
-    /// Whether to hand `event` to the superclass: always when click-through,
-    /// otherwise only when it opens this view's context menu.
-    fn passes_on(&self, event: &NSEvent, menu: MenuTrigger) -> bool {
-        let opens_menu = match menu {
+    /// The menu `event` should open on this view, if any.
+    fn context_menu(&self, event: &NSEvent, trigger: MenuTrigger) -> Option<Retained<NSMenu>> {
+        let opens_menu = match trigger {
             MenuTrigger::Never => false,
             MenuTrigger::Always => true,
             MenuTrigger::WithControl => event
                 .modifierFlags()
                 .contains(NSEventModifierFlags::Control),
         };
-        *self.ivars() || (opens_menu && self.menuForEvent(event).is_some())
+        if opens_menu {
+            self.menuForEvent(event)
+        } else {
+            None
+        }
+    }
+
+    fn with(mtm: MainThreadMarker, click_through: bool, on_top: bool) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            click_through,
+            on_top,
+        });
+        // SAFETY: NSView's initializer chain starts at init.
+        unsafe { msg_send![super(this), init] }
     }
 
     pub(crate) fn new(mtm: MainThreadMarker, click_through: bool) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(click_through);
-        unsafe { msg_send![super(this), init] }
+        Self::with(mtm, click_through, false)
     }
 
     /// A view that fills `parent` and follows its size.
@@ -125,7 +165,26 @@ impl FlippedView {
         parent: &NSView,
         click_through: bool,
     ) -> Retained<Self> {
-        let view = Self::new(mtm, click_through);
+        Self::fill(Self::new(mtm, click_through), parent)
+    }
+
+    /// The overlay: click-through, fills `parent`, and layer-backed with its
+    /// layer in front of any the renderer adds to `parent` later.
+    ///
+    /// Renderers draw into a layer they add to the host view's layer
+    /// (softbuffer, wgpu and raw-window-metal all do). One created or
+    /// recreated after the overlay, e.g. lazily on the first frame or after a
+    /// lost GPU device, would otherwise sit in front of the overlay and hide
+    /// every element. A sibling layer with a higher `zPosition` always draws
+    /// in front, whatever order the layers were added in. Hit testing follows
+    /// the view tree and is unaffected.
+    pub(crate) fn overlay(mtm: MainThreadMarker, parent: &NSView) -> Retained<Self> {
+        let view = Self::fill(Self::with(mtm, true, true), parent);
+        view.setWantsLayer(true);
+        view
+    }
+
+    fn fill(view: Retained<Self>, parent: &NSView) -> Retained<Self> {
         view.setFrame(parent.bounds());
         view.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
