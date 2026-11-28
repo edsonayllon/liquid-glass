@@ -98,6 +98,22 @@ mod demo {
             button.set_prominence(Prominence::Primary);
             button.set_shape(Shape::Capsule);
             card.add(&button, Rect::new(24.0, 100.0, 130.0, 32.0));
+            // A context menu on the card (right-click, or Control-click), set
+            // on its native view since the crate doesn't wrap menus yet.
+            let menu = objc2_app_kit::NSMenu::new(mtm);
+            menu.setAutoenablesItems(false);
+            for title in ["Card menu", "Opened from the glass"] {
+                // SAFETY: a nil action is allowed; the items just close the menu.
+                unsafe {
+                    menu.addItemWithTitle_action_keyEquivalent(
+                        &objc2_foundation::NSString::from_str(title),
+                        None,
+                        &objc2_foundation::NSString::from_str(""),
+                    );
+                }
+            }
+            // SAFETY: the view keeps its own reference to the menu.
+            unsafe { card.ns_view().setMenu(Some(&menu)) };
 
             let ui = Self {
                 overlay,
