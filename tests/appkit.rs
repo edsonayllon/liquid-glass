@@ -26,7 +26,8 @@ fn main() {
     macos::title_after_symbol_shows_title(mtm);
     macos::title_without_symbol_has_no_image_position(mtm);
     macos::callback_can_drop_its_own_button(mtm);
-    macos::dropped_elements_outlive_the_current_event(mtm);
+    macos::dropped_elements_are_freed_at_once_outside_callbacks(mtm);
+    macos::elements_dropped_in_a_callback_outlive_it(mtm);
     macos::class_names_carry_the_crate_version(mtm);
     macos::overlay_draws_above_later_renderer_layers(mtm);
     macos::glass_opens_its_menu_and_absorbs_other_clicks(mtm);
@@ -211,7 +212,27 @@ mod macos {
             fn menu_will_open(&self, menu: &NSMenu) {
                 let n = self.ivars();
                 n.set(n.get() + 1);
+                // Cancelling here can come before AppKit's menu loop starts,
+                // and is then ignored. Also cancel from the run loop once
+                // that loop is spinning: the common modes include AppKit's
+                // event-tracking mode.
                 menu.cancelTrackingWithoutAnimation();
+                let modes =
+                    objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str(
+                        "kCFRunLoopCommonModes",
+                    )]);
+                // SAFETY: cancelTrackingWithoutAnimation takes no argument;
+                // performSelector:withObject:afterDelay:inModes: retains the
+                // menu until it runs.
+                unsafe {
+                    let _: () = msg_send![
+                        menu,
+                        performSelector: objc2::sel!(cancelTrackingWithoutAnimation),
+                        withObject: std::ptr::null::<AnyObject>(),
+                        afterDelay: 0.0f64,
+                        inModes: &*modes
+                    ];
+                }
             }
         }
     );
@@ -341,25 +362,52 @@ mod macos {
         window.orderOut(None);
     }
 
-    pub fn dropped_elements_outlive_the_current_event(mtm: MainThreadMarker) {
-        // Made in a pool of its own and drained, so nothing but the Label
-        // holds the view afterwards.
-        let (label, watch) = objc2::rc::autoreleasepool(|_| {
+    /// A label whose view nothing else holds: made in a pool of its own and
+    /// drained, so the pool's reference from creation is gone.
+    fn lone_label(mtm: MainThreadMarker) -> (liquid_glass::Label, objc2::rc::Weak<NSView>) {
+        objc2::rc::autoreleasepool(|_| {
             let label = liquid_glass::Label::new(mtm, "Bye");
             let watch = objc2::rc::Weak::from_retained(&label.ns_view().retain());
             (label, watch)
-        });
+        })
+    }
+
+    pub fn dropped_elements_are_freed_at_once_outside_callbacks(mtm: MainThreadMarker) {
+        // No autorelease pool here, as in an app that pumps its own loop:
+        // anything autoreleased now would never be freed.
+        let (label, watch) = lone_label(mtm);
         assert!(watch.load().is_some());
-        objc2::rc::autoreleasepool(|_| {
-            drop(label);
-            assert!(
-                watch.load().is_some(),
-                "a dropped element's view lives until the event ends"
-            );
-        });
+        drop(label);
         assert!(
             watch.load().is_none(),
-            "a dropped element's view is freed when the event ends"
+            "an element dropped outside a callback is freed at once"
+        );
+    }
+
+    pub fn elements_dropped_in_a_callback_outlive_it(mtm: MainThreadMarker) {
+        let (label, watch) = lone_label(mtm);
+        let slot = Rc::new(RefCell::new(Some(label)));
+        let alive_after_drop = Rc::new(Cell::new(None));
+        let (slot2, alive2) = (Rc::clone(&slot), Rc::clone(&alive_after_drop));
+        let watch2 = watch.clone();
+        let button = objc2::rc::autoreleasepool(|_| {
+            GlassButton::new(mtm, "Remove", move || {
+                drop(slot2.borrow_mut().take());
+                alive2.set(Some(watch2.load().is_some()));
+            })
+        });
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: main thread; the sender may be nil.
+            unsafe { ns_button(&button).performClick(None) };
+        });
+        assert_eq!(
+            alive_after_drop.get(),
+            Some(true),
+            "an element dropped in a callback lives until AppKit is done with the event"
+        );
+        assert!(
+            watch.load().is_none(),
+            "and is freed once AppKit is done with it"
         );
     }
 
@@ -376,25 +424,33 @@ mod macos {
         let freed = Rc::new(Cell::new(false));
         let closure_freed_during_call = Rc::new(Cell::new(None));
         let button_freed_during_call = Rc::new(Cell::new(None));
+        let disarmed_after_drop = Rc::new(Cell::new(None));
         let watch: Rc<RefCell<Option<objc2::rc::Weak<NSButton>>>> = Rc::default();
-        let (slot2, freed2, closure2, button2, watch2) = (
+        let (slot2, freed2, closure2, button2, disarmed2, watch2) = (
             Rc::clone(&slot),
             Rc::clone(&freed),
             Rc::clone(&closure_freed_during_call),
             Rc::clone(&button_freed_during_call),
+            Rc::clone(&disarmed_after_drop),
             Rc::clone(&watch),
         );
         let guard = DropFlag(Rc::clone(&freed));
-        let button = GlassButton::new(mtm, "Close", move || {
-            let _keep = &guard;
-            // Drops the button (and its target) from inside its own callback.
-            let taken = slot2.borrow_mut().take();
-            drop(taken);
-            closure2.set(Some(freed2.get()));
-            // AppKit is still inside the button's own code after this
-            // returns, so the NSButton must outlive the callback too.
-            let alive = watch2.borrow().as_ref().unwrap().load().is_some();
-            button2.set(Some(!alive));
+        // Made in a drained pool, so the pool's reference from creation
+        // can't be what keeps the button alive during the click.
+        let button = objc2::rc::autoreleasepool(|_| {
+            GlassButton::new(mtm, "Close", move || {
+                let _keep = &guard;
+                // Drops the button (and its target) from inside its own callback.
+                let taken = slot2.borrow_mut().take();
+                drop(taken);
+                closure2.set(Some(freed2.get()));
+                // AppKit is still inside the button's own code after this
+                // returns, so the NSButton must outlive the callback too, and
+                // be disarmed now that its target is gone.
+                let ns = watch2.borrow().as_ref().unwrap().load();
+                button2.set(Some(ns.is_none()));
+                disarmed2.set(ns.map(|b| b.target().is_none() && b.action().is_none()));
+            })
         });
         *watch.borrow_mut() = Some(objc2::rc::Weak::from_retained(&ns_button(&button).retain()));
         let ptr: *const NSButton = ns_button(&button);
@@ -414,6 +470,11 @@ mod macos {
             button_freed_during_call.get(),
             Some(false),
             "the button was freed while AppKit was still handling its click"
+        );
+        assert_eq!(
+            disarmed_after_drop.get(),
+            Some(true),
+            "a dropped button has no target or action left"
         );
         assert!(freed.get(), "the callback is freed once it returns");
     }
