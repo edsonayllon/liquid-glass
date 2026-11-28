@@ -21,6 +21,11 @@ macro_rules! class_name {
 /// Implements [`Element`] for a type whose native view is `$view` (an
 /// expression over `$this`), plus the `Drop` that removes that view from the
 /// window. Every element type goes through this, so none can forget either.
+///
+/// The view is released at the end of the current event (autoreleased), not
+/// on the spot: an element may be dropped from code AppKit is running on that
+/// very view, e.g. a button's own click callback or a timer while the mouse is
+/// held on it, and AppKit doesn't promise to keep it alive meanwhile.
 macro_rules! element {
     ($ty:ty, |$this:ident| $view:expr) => {
         impl $crate::macos::Element for $ty {
@@ -32,7 +37,9 @@ macro_rules! element {
 
         impl Drop for $ty {
             fn drop(&mut self) {
-                $crate::macos::Element::ns_view(self).removeFromSuperview();
+                let view = $crate::macos::Element::ns_view(self);
+                view.removeFromSuperview();
+                let _ = objc2::rc::Retained::autorelease_ptr(objc2::Message::retain(view));
             }
         }
     };

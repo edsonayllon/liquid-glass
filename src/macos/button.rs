@@ -24,16 +24,13 @@ define_class!(
 
     impl ActionTarget {
         #[unsafe(method(fire:))]
-        fn fire(&self, sender: Option<&AnyObject>) {
+        fn fire(&self, _sender: Option<&AnyObject>) {
             // The callback may drop its own GlassButton, which releases this
-            // target and the button. Holding the target for the call keeps the
-            // closure alive until it returns. The button is autoreleased, so it
-            // also outlives AppKit's own code that's still running on it after
-            // this returns. Neither relies on AppKit retaining them.
+            // target. Holding it for the call keeps the closure alive until it
+            // returns, without relying on AppKit to retain it. (The button
+            // itself outlives the click because dropping any element only
+            // autoreleases its view; see `element!`.)
             let this = self.retain();
-            if let Some(sender) = sender {
-                let _ = Retained::autorelease_ptr(sender.retain());
-            }
             // Unwinding into Objective-C is undefined behavior, so a panicking
             // callback aborts instead.
             if catch_unwind(AssertUnwindSafe(|| (this.ivars())())).is_err() {
