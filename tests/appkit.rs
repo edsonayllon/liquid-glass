@@ -7,6 +7,14 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // A hang (e.g. a context menu that never closes) fails the run instead
+    // of blocking `cargo test` forever. The whole file normally takes about
+    // a second.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        eprintln!("appkit tests: still running after 60 s; aborting");
+        std::process::exit(124);
+    });
     let mtm = liquid_glass::MainThreadMarker::new().expect("tests run on the main thread");
     objc2_app_kit::NSApplication::sharedApplication(mtm);
     macos::title_after_symbol_shows_title(mtm);
@@ -60,6 +68,15 @@ mod macos {
             ns_button(&b).imagePosition(),
             NSCellImagePosition::ImageOnly
         );
+        // Removing the symbol (a name that doesn't exist clears it) must not
+        // leave the button icon-only, which would hide a title set later.
+        assert!(!b.set_symbol("no.such.symbol.liquid-glass"));
+        b.set_title("Play");
+        assert_ne!(
+            ns_button(&b).imagePosition(),
+            NSCellImagePosition::ImageOnly,
+            "a button without a symbol shows its title"
+        );
     }
 
     pub fn title_without_symbol_leaves_image_position_alone(mtm: MainThreadMarker) {
@@ -75,7 +92,12 @@ mod macos {
         let _b = GlassButton::new(mtm, "x", || {});
         let host = NSView::new(mtm);
         let _o = Overlay::attach_to_view(mtm, &host);
-        for kind in ["FlippedView", "ActionTarget"] {
+        let _g = liquid_glass::GlassContainer::new(mtm);
+        let mut kinds = vec!["FlippedView", "ActionTarget"];
+        if liquid_glass::is_native_glass_available() {
+            kinds.push("GlassContainerView");
+        }
+        for kind in kinds {
             let name = format!(
                 "LiquidGlassRust_{}_{}_{kind}",
                 env!("CARGO_PKG_VERSION_MAJOR"),
@@ -105,6 +127,29 @@ mod macos {
         renderer.setWantsLayer(true);
         host.addSubview(&renderer);
         assert!(z_position(overlay.ns_view()) > z_position(&renderer));
+
+        // If the host stops and restarts layer-backing, AppKit builds new
+        // layers, and the overlay's new one must still be in front.
+        let host = NSView::new(mtm);
+        let overlay = Overlay::attach_to_view(mtm, &host);
+        let first = layer_ptr(overlay.ns_view());
+        overlay.ns_view().setWantsLayer(false);
+        overlay.ns_view().setWantsLayer(true);
+        assert_ne!(
+            layer_ptr(overlay.ns_view()),
+            first,
+            "AppKit made a new layer"
+        );
+        assert!(
+            z_position(overlay.ns_view()) > 0.0,
+            "a recreated overlay layer stays in front"
+        );
+    }
+
+    fn layer_ptr(view: &NSView) -> *const AnyObject {
+        // SAFETY: `layer` returns the view's CALayer, or nil.
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+        layer.map_or(std::ptr::null(), |l| Retained::as_ptr(&l))
     }
 
     // A window's content view that counts the clicks reaching it, standing in
@@ -262,16 +307,21 @@ mod macos {
         click(NSEventType::LeftMouseDown, 200.0, 250.0, control);
         assert_eq!(counts(), ((2, 2), 0), "glass absorbs clicks");
 
-        // Glass with a menu: a right-click opens it, and other clicks are
-        // still absorbed. (A synthesized control-click doesn't open a menu
-        // even on a plain NSView, so that path needs a real click to test.)
+        // Glass with a menu: a right-click opens it, and nothing reaches the
+        // renderer. NSWindow intercepts a synthesized control-click before it
+        // reaches any view (with or without a menu), so whether a real one
+        // opens the menu needs a real click; here it must only stay absorbed.
         // SAFETY: main thread; the menu outlives the view.
         unsafe { glass.content_view().setMenu(Some(&menu)) };
         click(NSEventType::RightMouseDown, 200.0, 250.0, none);
         assert_eq!(counts(), ((2, 2), 1), "right-click opens the glass's menu");
         click(NSEventType::LeftMouseDown, 200.0, 250.0, control);
         click(NSEventType::LeftMouseDown, 200.0, 250.0, none);
-        assert_eq!(counts().0, (2, 2), "left clicks on glass stay absorbed");
+        assert_eq!(
+            counts().0,
+            (2, 2),
+            "left clicks on glass with a menu stay absorbed"
+        );
 
         window.orderOut(None);
     }
@@ -287,11 +337,15 @@ mod macos {
     pub fn callback_can_drop_its_own_button(mtm: MainThreadMarker) {
         let slot: Rc<RefCell<Option<GlassButton>>> = Rc::default();
         let freed = Rc::new(Cell::new(false));
-        let freed_during_call = Rc::new(Cell::new(None));
-        let (slot2, freed2, during2) = (
+        let closure_freed_during_call = Rc::new(Cell::new(None));
+        let button_freed_during_call = Rc::new(Cell::new(None));
+        let watch: Rc<RefCell<Option<objc2::rc::Weak<NSButton>>>> = Rc::default();
+        let (slot2, freed2, closure2, button2, watch2) = (
             Rc::clone(&slot),
             Rc::clone(&freed),
-            Rc::clone(&freed_during_call),
+            Rc::clone(&closure_freed_during_call),
+            Rc::clone(&button_freed_during_call),
+            Rc::clone(&watch),
         );
         let guard = DropFlag(Rc::clone(&freed));
         let button = GlassButton::new(mtm, "Close", move || {
@@ -299,18 +353,30 @@ mod macos {
             // Drops the button (and its target) from inside its own callback.
             let taken = slot2.borrow_mut().take();
             drop(taken);
-            during2.set(Some(freed2.get()));
+            closure2.set(Some(freed2.get()));
+            // AppKit is still inside the button's own code after this
+            // returns, so the NSButton must outlive the callback too.
+            let alive = watch2.borrow().as_ref().unwrap().load().is_some();
+            button2.set(Some(!alive));
         });
-        let ns: objc2::rc::Retained<NSButton> = ns_button(&button).retain();
+        *watch.borrow_mut() = Some(objc2::rc::Weak::from_retained(&ns_button(&button).retain()));
+        let ptr: *const NSButton = ns_button(&button);
         *slot.borrow_mut() = Some(button);
         objc2::rc::autoreleasepool(|_| {
-            // SAFETY: main thread; the sender may be nil.
-            unsafe { ns.performClick(None) };
+            // SAFETY: main thread; the sender may be nil. The slot keeps the
+            // button alive until its own callback drops it; the test holds no
+            // reference of its own, as an app wouldn't.
+            unsafe { (*ptr).performClick(None) };
         });
         assert_eq!(
-            freed_during_call.get(),
+            closure_freed_during_call.get(),
             Some(false),
             "the callback was freed while it was still running"
+        );
+        assert_eq!(
+            button_freed_during_call.get(),
+            Some(false),
+            "the button was freed while AppKit was still handling its click"
         );
         assert!(freed.get(), "the callback is freed once it returns");
     }
