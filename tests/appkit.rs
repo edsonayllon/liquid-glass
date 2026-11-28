@@ -395,14 +395,21 @@ mod macos {
     pub fn dropped_elements_are_freed_on_the_next_run_loop_pass(mtm: MainThreadMarker) {
         // No autorelease pool here, as in an app that pumps its own loop:
         // the release mustn't depend on one being drained.
+        let (labels, watches): (Vec<_>, Vec<_>) = (0..3).map(|_| lone_label(mtm)).unzip();
+        let all_freed = || watches.iter().all(|w| w.load().is_none());
+        drop(labels);
+        assert!(
+            watches.iter().all(|w| w.load().is_some()),
+            "dropped elements' views live until the event loop runs again"
+        );
+        run_event_loop_until(all_freed);
+        assert!(all_freed(), "and are all freed once it has");
+
+        // And the next drop is released too, after the list was emptied.
         let (label, watch) = lone_label(mtm);
         drop(label);
-        assert!(
-            watch.load().is_some(),
-            "a dropped element's view lives until the event loop runs again"
-        );
         run_event_loop_until(|| watch.load().is_none());
-        assert!(watch.load().is_none(), "and is freed once it has");
+        assert!(watch.load().is_none(), "a later drop is freed as well");
     }
 
     pub fn elements_dropped_in_a_callback_outlive_it(mtm: MainThreadMarker) {

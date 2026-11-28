@@ -64,9 +64,11 @@ pub use objc2::MainThreadMarker;
 /// The raw AppKit types, for anything this crate doesn't wrap yet.
 pub use objc2_app_kit::NSView;
 
+use std::cell::RefCell;
+
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2::{define_class, msg_send, sel, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, MainThreadOnly, Message};
 use objc2_app_kit::NSColor;
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 
@@ -76,8 +78,12 @@ use crate::{Color, Rect};
 /// [`GlassView`].
 ///
 /// Each element owns its native view: dropping the Rust value removes the view
-/// from the window. Keep elements alive (e.g. in your app state) for as long
-/// as they should be on screen.
+/// from the window at once. Keep elements alive (e.g. in your app state) for
+/// as long as they should be on screen.
+///
+/// The view's memory is freed the next time your event loop runs, once AppKit
+/// is done with it (it may be mid-click). During a live window resize or a
+/// modal panel, that's when the resize or panel ends.
 pub trait Element {
     /// The underlying AppKit view, for customizing beyond this crate's API.
     fn ns_view(&self) -> &NSView;
@@ -128,6 +134,12 @@ impl From<raw_window_handle::HandleError> for Error {
     }
 }
 
+thread_local! {
+    /// Views removed from the window and waiting to be released (see
+    /// [`remove_view`]).
+    static PENDING_RELEASE: RefCell<Vec<Retained<NSView>>> = const { RefCell::new(Vec::new()) };
+}
+
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and this is only
     // used on the main thread, which `MainThreadOnly` enforces.
@@ -137,10 +149,15 @@ define_class!(
     struct DeferredRelease;
 
     impl DeferredRelease {
-        /// Does nothing: the run loop's perform request holds the view (its
-        /// argument) until this runs, and releases it afterwards.
-        #[unsafe(method(releaseView:))]
-        fn release_view(&self, _view: Option<&AnyObject>) {}
+        /// Releases every view waiting to be released.
+        #[unsafe(method(releaseViews))]
+        fn release_views(&self) {
+            // Taken out before any is released, so a view's release can't
+            // find the list borrowed; anything queued meanwhile is scheduled
+            // afresh.
+            let views = PENDING_RELEASE.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+            drop(views);
+        }
     }
 );
 
@@ -157,20 +174,31 @@ define_class!(
 /// nothing leaks when elements are dropped outside AppKit's event handling
 /// either: they're released the next time the app's event loop runs (or at
 /// exit, if it never does again).
+///
+/// Views dropped before that pass wait in one list, released by a single
+/// scheduled call, so an app that rebuilds many elements per frame doesn't
+/// pay for a timer per element.
 pub(crate) fn remove_view(view: &NSView) {
     view.removeFromSuperview();
+    let first = PENDING_RELEASE.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        pending.push(view.retain());
+        pending.len() == 1
+    });
+    if !first {
+        return; // a release is scheduled already
+    }
     let mtm = objc2::MainThreadMarker::from(view);
     let releaser = DeferredRelease::alloc(mtm).set_ivars(());
     // SAFETY: NSObject's init.
     let releaser: Retained<DeferredRelease> = unsafe { msg_send![super(releaser), init] };
-    // SAFETY: releaseView: takes one object. performSelector:withObject:
-    // afterDelay: (default run-loop mode) retains the target and the view
-    // until it has run.
+    // SAFETY: releaseViews takes no argument. performSelector:withObject:
+    // afterDelay: (default run-loop mode) retains the target until it has run.
     unsafe {
         let _: () = msg_send![
             &*releaser,
-            performSelector: sel!(releaseView:),
-            withObject: view,
+            performSelector: sel!(releaseViews),
+            withObject: std::ptr::null::<AnyObject>(),
             afterDelay: 0.0f64
         ];
     }
