@@ -1,6 +1,6 @@
 # Checks a release PR before it's merged: the macOS code (cross-checked from
-# Linux, since `cargo publish` only builds the Linux side), clippy on both,
-# and the doctests on Linux. The AppKit tests (tests/appkit.rs) need a Mac: run
+# Linux, since `cargo publish` only builds the Linux side), clippy on the
+# macOS code, tests and example and on the Linux library, and the doctests. The AppKit tests (tests/appkit.rs) need a Mac: run
 # `cargo test` locally before opening the PR.
 #
 # Runs only on pull requests into `release`, never on pushes to `main`.
@@ -39,12 +39,14 @@ jobs:
           cargo check --locked --target aarch64-apple-darwin --lib
           cargo check --locked --target x86_64-apple-darwin --lib
 
+      # --all-targets lints the AppKit tests and the example too: their real
+      # code is macOS-only (on Linux they're an empty main).
       - name: Clippy (macOS code)
-        timeout-minutes: 3
-        run: cargo clippy --locked --target aarch64-apple-darwin --lib -- -D warnings
+        timeout-minutes: 5
+        run: cargo clippy --locked --target aarch64-apple-darwin --all-targets -- -D warnings
 
       - name: Clippy and doctests on Linux
         timeout-minutes: 5
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --lib -- -D warnings
           cargo test --locked --doc
