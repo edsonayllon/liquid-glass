@@ -79,10 +79,16 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked
 
+      # Also runs when a failed run is re-run (same commit), so a tag push that
+      # failed after a successful publish is retried rather than lost.
       - name: Tag the release
-        if: steps.check.outputs.publish == 'true'
+        if: steps.check.outputs.publish == 'true' || github.run_attempt > 1
         timeout-minutes: 1
         run: |
           tag="v${{ steps.crate.outputs.version }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; nothing to do."
+            exit 0
+          fi
           git tag "$tag"
           git push origin "$tag"
