@@ -77,6 +77,7 @@ impl GlassButton {
 
     pub fn set_title(&self, title: &str) {
         self.button.setTitle(&NSString::from_str(title));
+        self.update_image_position();
     }
 
     /// Shows an SF Symbol (e.g. `"play.fill"`, `"gearshape"`) beside the
@@ -88,13 +89,23 @@ impl GlassButton {
             None,
         );
         self.button.setImage(image.as_deref());
+        self.update_image_position();
+        image.is_some()
+    }
+
+    /// A symbol sits alone when there's no title and beside it otherwise.
+    /// Called whenever the title or the symbol changes, so the two never get
+    /// out of step.
+    fn update_image_position(&self) {
+        if self.button.image().is_none() {
+            return;
+        }
         self.button
             .setImagePosition(if self.button.title().length() == 0 {
                 NSCellImagePosition::ImageOnly
             } else {
                 NSCellImagePosition::ImageLeading
             });
-        image.is_some()
     }
 
     /// How strongly the button shows its tint: [`Prominence::Primary`] for
