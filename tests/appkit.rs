@@ -28,6 +28,7 @@ fn main() {
     macos::callback_can_drop_its_own_button(mtm);
     macos::dropped_elements_are_freed_at_once_outside_callbacks(mtm);
     macos::elements_dropped_in_a_callback_outlive_it(mtm);
+    macos::elements_dropped_during_mouse_tracking_outlive_it(mtm);
     macos::class_names_carry_the_crate_version(mtm);
     macos::overlay_draws_above_later_renderer_layers(mtm);
     macos::glass_opens_its_menu_and_absorbs_other_clicks(mtm);
@@ -404,6 +405,72 @@ mod macos {
             alive_after_drop.get(),
             Some(true),
             "an element dropped in a callback lives until AppKit is done with the event"
+        );
+        assert!(
+            watch.load().is_none(),
+            "and is freed once AppKit is done with it"
+        );
+    }
+
+    // Runs a Rust closure when its `fire:` is sent, standing in for a timer or
+    // other app code that isn't one of this crate's callbacks.
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = RefCell<Option<Box<dyn FnOnce()>>>]
+        struct Later;
+
+        impl Later {
+            #[unsafe(method(fire:))]
+            fn fire(&self, _arg: Option<&AnyObject>) {
+                if let Some(f) = self.ivars().borrow_mut().take() {
+                    f();
+                }
+            }
+        }
+    );
+
+    pub fn elements_dropped_during_mouse_tracking_outlive_it(mtm: MainThreadMarker) {
+        let (label, watch) = lone_label(mtm);
+        let alive_after_drop = Rc::new(Cell::new(None));
+        let (alive2, watch2) = (Rc::clone(&alive_after_drop), watch.clone());
+        let later: Retained<Later> = {
+            let f: Box<dyn FnOnce()> = Box::new(move || {
+                drop(label);
+                alive2.set(Some(watch2.load().is_some()));
+            });
+            let this = Later::alloc(mtm).set_ivars(RefCell::new(Some(f)));
+            // SAFETY: NSObject's init.
+            unsafe { msg_send![super(this), init] }
+        };
+        // SAFETY: NSEventTrackingRunLoopMode is an immutable AppKit constant.
+        let tracking = unsafe { objc2_app_kit::NSEventTrackingRunLoopMode };
+        let modes = objc2_foundation::NSArray::from_slice(&[tracking]);
+        objc2::rc::autoreleasepool(|_| {
+            // Fires only in AppKit's event-tracking mode, as a timer firing
+            // while the mouse is held down on a button would.
+            // SAFETY: fire: takes one object argument (nil here).
+            unsafe {
+                let _: () = msg_send![
+                    &*later,
+                    performSelector: objc2::sel!(fire:),
+                    withObject: std::ptr::null::<AnyObject>(),
+                    afterDelay: 0.0f64,
+                    inModes: &*modes
+                ];
+            }
+            // Each pass may handle other run-loop work first, so keep going
+            // until it has fired (or 2 s pass).
+            let until = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(2.0);
+            let start = std::time::Instant::now();
+            while alive_after_drop.get().is_none() && start.elapsed().as_secs_f64() < 2.0 {
+                objc2_foundation::NSRunLoop::currentRunLoop().runMode_beforeDate(tracking, &until);
+            }
+        });
+        assert_eq!(
+            alive_after_drop.get(),
+            Some(true),
+            "an element dropped during mouse tracking lives until AppKit is done"
         );
         assert!(
             watch.load().is_none(),

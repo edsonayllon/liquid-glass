@@ -152,17 +152,30 @@ impl Drop for InCallback {
 /// Removes a dropped element's (or the overlay's) view from the window and
 /// lets it go.
 ///
-/// Dropped from inside one of this crate's callbacks, the view may be the one
-/// AppKit is still handling an event on (a button dropped in its own click),
-/// so it's autoreleased: AppKit frees it when it's done with that event.
+/// The view may be one AppKit is still working on when it's dropped:
+/// - from inside one of this crate's callbacks, e.g. a button dropped in its
+///   own click;
+/// - from other code while AppKit tracks the mouse or a context menu (its
+///   loop runs in the event-tracking mode), e.g. a timer that fires while the
+///   mouse is held on a button.
+///
+/// In those cases it's autoreleased, so AppKit frees it when it's done.
 /// Anywhere else it's released on the spot, so an app that builds and drops
 /// elements outside AppKit's event handling (e.g. pumping its own loop with
 /// no autorelease pool) doesn't leak them.
 pub(crate) fn remove_view(view: &NSView) {
     view.removeFromSuperview();
-    if CALLBACK_DEPTH.with(|d| d.get()) > 0 {
+    if CALLBACK_DEPTH.with(|d| d.get()) > 0 || in_event_tracking() {
         let _ = objc2::rc::Retained::autorelease_ptr(objc2::Message::retain(view));
     }
+}
+
+/// Whether the main run loop is running AppKit's mouse or menu tracking.
+fn in_event_tracking() -> bool {
+    let mode = objc2_foundation::NSRunLoop::currentRunLoop().currentMode();
+    // SAFETY: NSEventTrackingRunLoopMode is an immutable AppKit constant.
+    let tracking = unsafe { objc2_app_kit::NSEventTrackingRunLoopMode };
+    mode.is_some_and(|m| m.isEqualToString(tracking))
 }
 
 pub(crate) fn native_glass_available() -> bool {
