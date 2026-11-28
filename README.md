@@ -89,9 +89,11 @@ Contributions are welcome.
 
 ## Releasing
 
-`main` is the integration branch. To release, bump `version` in `Cargo.toml` on `main`, open a PR from `main` into
-`release`, and merge it. The [publish workflow](.github/workflows/publish.yml) then publishes that version to crates.io
-and tags it `vX.Y.Z`. Merges that don't change the version publish nothing.
+`main` is the integration branch. To release, bump `version` in `Cargo.toml` on `main`, run `cargo test` on a Mac (the
+AppKit tests in `tests/appkit.rs` need one), open a PR from `main` into `release`, and merge it once the
+[check workflow](.github/workflows/check.yml) passes. The [publish workflow](.github/workflows/publish.yml) then
+publishes that version to crates.io and tags it `vX.Y.Z`. Merges that don't change the version publish nothing, and the
+publish workflow never runs from any branch but `release`.
 
 ## Related projects
 
