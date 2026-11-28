@@ -1,7 +1,7 @@
 # Checks a release PR before it's merged: the macOS code (cross-checked from
 # Linux, since `cargo publish` only builds the Linux side), clippy on the
 # macOS code, tests and example and on the Linux library, the doctests, and
-# the publish workflow's tag lookup. The AppKit tests (tests/appkit.rs) need
+# the publish workflow's tag step. The AppKit tests (tests/appkit.rs) need
 # a Mac: run `cargo test` locally before opening the PR.
 #
 # Runs only on pull requests into `release`, never on pushes to `main`.
@@ -52,8 +52,8 @@ jobs:
           cargo clippy --locked --lib -- -D warnings
           cargo test --locked --doc
 
-      # The publish workflow's tag lookup, against throwaway repositories
-      # with release merges. A few seconds.
+      # The publish workflow's tag step, against throwaway repositories and
+      # crate files. A few seconds.
       - name: Test the release tagging
         timeout-minutes: 2
-        run: python3 .github/scripts/test_find_release_commit.py -v
+        run: python3 .github/scripts/test_tag_release.py -v
