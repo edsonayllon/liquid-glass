@@ -24,11 +24,16 @@ define_class!(
 
     impl ActionTarget {
         #[unsafe(method(fire:))]
-        fn fire(&self, _sender: Option<&AnyObject>) {
+        fn fire(&self, sender: Option<&AnyObject>) {
             // The callback may drop its own GlassButton, which releases this
-            // target. Holding a reference for the call keeps the closure alive
-            // until it returns instead of relying on AppKit to retain it.
+            // target and the button. Holding the target for the call keeps the
+            // closure alive until it returns. The button is autoreleased, so it
+            // also outlives AppKit's own code that's still running on it after
+            // this returns. Neither relies on AppKit retaining them.
             let this = self.retain();
+            if let Some(sender) = sender {
+                let _ = Retained::autorelease_ptr(sender.retain());
+            }
             // Unwinding into Objective-C is undefined behavior, so a panicking
             // callback aborts instead.
             if catch_unwind(AssertUnwindSafe(|| (this.ivars())())).is_err() {
@@ -100,11 +105,10 @@ impl GlassButton {
     /// Called whenever the title or the symbol changes, so the two never get
     /// out of step.
     fn update_image_position(&self) {
-        if self.button.image().is_none() {
-            return;
-        }
         self.button
-            .setImagePosition(if self.button.title().length() == 0 {
+            .setImagePosition(if self.button.image().is_none() {
+                NSCellImagePosition::NoImage
+            } else if self.button.title().length() == 0 {
                 NSCellImagePosition::ImageOnly
             } else {
                 NSCellImagePosition::ImageLeading
