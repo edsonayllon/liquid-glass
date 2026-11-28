@@ -1,6 +1,26 @@
 //! The AppKit implementation. Everything here is main-thread only, which the
 //! [`MainThreadMarker`] argument on every constructor enforces.
 
+/// Implements [`Element`] for a type whose native view is `$view` (an
+/// expression over `$this`), plus the `Drop` that removes that view from the
+/// window. Every element type goes through this, so none can forget either.
+macro_rules! element {
+    ($ty:ty, |$this:ident| $view:expr) => {
+        impl $crate::macos::Element for $ty {
+            fn ns_view(&self) -> &objc2_app_kit::NSView {
+                let $this = self;
+                $view
+            }
+        }
+
+        impl Drop for $ty {
+            fn drop(&mut self) {
+                $crate::macos::Element::ns_view(self).removeFromSuperview();
+            }
+        }
+    };
+}
+
 mod button;
 mod flipped;
 mod glass;

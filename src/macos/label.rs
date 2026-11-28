@@ -1,11 +1,11 @@
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSTextField, NSView,
+    NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSTextField,
 };
 use objc2_foundation::NSString;
 
-use super::{ns_color, Element};
+use super::ns_color;
 use crate::Color;
 
 /// A native text label in the system font. Its default color adapts to light
@@ -57,14 +57,4 @@ impl Label {
     }
 }
 
-impl Element for Label {
-    fn ns_view(&self) -> &NSView {
-        &self.field
-    }
-}
-
-impl Drop for Label {
-    fn drop(&mut self) {
-        self.field.removeFromSuperview();
-    }
-}
+element!(Label, |this| &this.field);

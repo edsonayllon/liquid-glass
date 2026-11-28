@@ -119,20 +119,10 @@ impl GlassView {
     }
 }
 
-impl Element for GlassView {
-    fn ns_view(&self) -> &NSView {
-        match &self.backing {
-            Backing::Native(glass) => glass,
-            Backing::Fallback(effect) => effect,
-        }
-    }
-}
-
-impl Drop for GlassView {
-    fn drop(&mut self) {
-        self.ns_view().removeFromSuperview();
-    }
-}
+element!(GlassView, |this| match &this.backing {
+    Backing::Native(glass) => glass,
+    Backing::Fallback(effect) => effect,
+});
 
 /// Groups [`GlassView`]s so they render as one sheet of glass: nearby shapes
 /// blend into each other and share one light source, the way grouped toolbar
@@ -222,14 +212,4 @@ impl GlassContainer {
     }
 }
 
-impl Element for GlassContainer {
-    fn ns_view(&self) -> &NSView {
-        &self.root
-    }
-}
-
-impl Drop for GlassContainer {
-    fn drop(&mut self) {
-        self.root.removeFromSuperview();
-    }
-}
+element!(GlassContainer, |this| &this.root);

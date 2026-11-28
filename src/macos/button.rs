@@ -5,11 +5,10 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSBezelStyle, NSButton, NSCellImagePosition, NSControlBorderShape, NSImage, NSTintProminence,
-    NSView,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
-use super::{native_glass_available, ns_color, Element};
+use super::{native_glass_available, ns_color};
 use crate::{Color, Prominence, Shape};
 
 type Callback = Box<dyn Fn()>;
@@ -152,14 +151,4 @@ impl GlassButton {
     }
 }
 
-impl Element for GlassButton {
-    fn ns_view(&self) -> &NSView {
-        &self.button
-    }
-}
-
-impl Drop for GlassButton {
-    fn drop(&mut self) {
-        self.button.removeFromSuperview();
-    }
-}
+element!(GlassButton, |this| &this.button);
