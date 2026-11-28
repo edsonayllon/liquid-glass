@@ -82,12 +82,13 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked
 
-      # Tags the `release` commit that brought this version in: the newest
-      # commit in release's own history (first parents, so a merge counts as
-      # one change) whose diff sets this version in Cargo.toml. Every run can
-      # do this safely, so a re-run of any kind, or the next push, adds a tag
-      # whose push failed, and it always lands on the commit that was
-      # published, never on whatever is newest.
+      # Tags the `release` commit that brought this version in: walking
+      # release's own history (first parents, so a merge is one step) back
+      # from here while Cargo.toml's package version is still this one, the
+      # oldest such commit is the one that was published. Cargo.toml is read
+      # with a TOML parser, so formatting, dependency tables or moved lines
+      # can't mislead it. Every run can do this safely, so any re-run, or the
+      # next push, adds a tag whose push failed, always on the right commit.
       - name: Tag the release
         timeout-minutes: 2
         env:
@@ -98,8 +99,29 @@ jobs:
             echo "$tag already exists; nothing to do."
             exit 0
           fi
-          pattern="^version *= *\"${VERSION//./\\.}\""
-          commit=$(git log --first-parent --diff-merges=first-parent --no-patch -1 --format=%H -G "$pattern" -- Cargo.toml)
+          commit=$(python3 - <<'PY'
+          import os, subprocess, tomllib
+
+          want = os.environ["VERSION"]
+          found = ""
+          history = subprocess.run(
+              ["git", "rev-list", "--first-parent", "HEAD"],
+              capture_output=True, text=True, check=True,
+          ).stdout.split()
+          for sha in history:
+              shown = subprocess.run(
+                  ["git", "show", f"{sha}:Cargo.toml"], capture_output=True, text=True
+              )
+              try:
+                  version = tomllib.loads(shown.stdout)["package"]["version"]
+              except (tomllib.TOMLDecodeError, KeyError, TypeError):
+                  version = None
+              if shown.returncode != 0 or version != want:
+                  break
+              found = sha
+          print(found)
+          PY
+          )
           if [ -z "$commit" ]; then
             echo "::warning::Couldn't find the commit that set version $VERSION in Cargo.toml, so $tag wasn't created."
             exit 0
