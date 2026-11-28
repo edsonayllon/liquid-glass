@@ -1,6 +1,23 @@
 //! The AppKit implementation. Everything here is main-thread only, which the
 //! [`MainThreadMarker`] argument on every constructor enforces.
 
+/// The Objective-C name for one of this crate's classes. It carries the
+/// crate's major and minor version, read from Cargo.toml, so two
+/// semver-incompatible copies of the crate in one binary don't collide when
+/// registering their classes.
+macro_rules! class_name {
+    ($name:literal) => {
+        concat!(
+            "LiquidGlassRust_",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            "_",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            "_",
+            $name
+        )
+    };
+}
+
 /// Implements [`Element`] for a type whose native view is `$view` (an
 /// expression over `$this`), plus the `Drop` that removes that view from the
 /// window. Every element type goes through this, so none can forget either.

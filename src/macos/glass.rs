@@ -7,7 +7,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint};
 
-use super::flipped::FlippedView;
+use super::flipped::{hit_excluding_self, FlippedView};
 use super::{add_child, native_glass_available, ns_color, Element};
 use crate::{Color, GlassStyle, Rect};
 
@@ -140,17 +140,10 @@ define_class!(
     // SAFETY: NSGlassEffectContainerView has no subclassing requirements
     // beyond main-thread use, which `MainThreadOnly` enforces. The class is
     // registered on first use, which only happens on macOS 26 and later,
-    // where its superclass exists. The name carries the crate's major and
-    // minor version (see flipped.rs).
+    // where its superclass exists.
     #[unsafe(super(NSGlassEffectContainerView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = concat!(
-        "LiquidGlassRust_",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        "_",
-        env!("CARGO_PKG_VERSION_MINOR"),
-        "_GlassContainerView"
-    )]
+    #[name = class_name!("GlassContainerView")]
     struct ClickThroughContainer;
 
     impl ClickThroughContainer {
@@ -159,9 +152,9 @@ define_class!(
         /// activates a window, so the renderer behind never gets it.
         #[unsafe(method_id(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: NSView's hitTest: takes a point and returns a view.
             let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
-            let me: &NSView = self;
-            hit.filter(|v| !std::ptr::eq(&**v, me))
+            hit_excluding_self(self, hit)
         }
     }
 );

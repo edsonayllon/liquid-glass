@@ -20,6 +20,16 @@ enum MenuTrigger {
     WithControl,
 }
 
+/// What a view's `hitTest:` should return when it mustn't catch clicks itself:
+/// `hit` (from the superclass), unless that's `view`, so clicks on empty areas
+/// go to whatever is behind.
+pub(crate) fn hit_excluding_self(
+    view: &NSView,
+    hit: Option<Retained<NSView>>,
+) -> Option<Retained<NSView>> {
+    hit.filter(|v| !std::ptr::eq(&**v, view))
+}
+
 /// Declares `FlippedView` with one forwarding method per mouse event:
 /// `selector => rust_name, menu trigger;`.
 ///
@@ -33,19 +43,10 @@ macro_rules! define_flipped_view {
     ($($selector:ident => $method:ident, $menu:ident;)*) => {
         define_class!(
             // SAFETY: NSView has no subclassing requirements beyond main-thread
-            // use, which `MainThreadOnly` enforces. The class name carries the
-            // crate's major and minor version, read from Cargo.toml, so two
-            // semver-incompatible copies of the crate in one binary don't
-            // collide when registering it.
+            // use, which `MainThreadOnly` enforces.
             #[unsafe(super(NSView, NSResponder, NSObject))]
             #[thread_kind = MainThreadOnly]
-            #[name = concat!(
-                "LiquidGlassRust_",
-                env!("CARGO_PKG_VERSION_MAJOR"),
-                "_",
-                env!("CARGO_PKG_VERSION_MINOR"),
-                "_FlippedView"
-            )]
+            #[name = class_name!("FlippedView")]
             /// The ivar is whether the view is click-through.
             #[ivars = bool]
             pub(crate) struct FlippedView;
@@ -64,9 +65,11 @@ macro_rules! define_flipped_view {
                 fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
                     let hit: Option<Retained<NSView>> =
                         unsafe { msg_send![super(self), hitTest: point] };
-                    let me: &NSView = self;
-                    let click_through = *self.ivars();
-                    hit.filter(|v| !(click_through && std::ptr::eq(&**v, me)))
+                    if *self.ivars() {
+                        hit_excluding_self(self, hit)
+                    } else {
+                        hit
+                    }
                 }
 
                 $(
