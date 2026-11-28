@@ -71,12 +71,15 @@ class Release(unittest.TestCase):
 
     def crate(self, version, vcs_info):
         """A .crate (gzipped tar) as cargo packages it, with `vcs_info` as
-        its .cargo_vcs_info.json (None leaves the file out)."""
+        its .cargo_vcs_info.json (None leaves the file out; bytes are
+        written as they are)."""
         path = Path(self.tmp.name) / f"{NAME}-{version}.crate"
         with tarfile.open(path, "w:gz") as tar:
             files = {"Cargo.toml": b'[package]\nname = "liquid-glass"\n'}
             if vcs_info is not None:
-                files[".cargo_vcs_info.json"] = json.dumps(vcs_info).encode()
+                files[".cargo_vcs_info.json"] = (
+                    vcs_info if isinstance(vcs_info, bytes) else json.dumps(vcs_info).encode()
+                )
             for name, data in files.items():
                 entry = tarfile.TarInfo(f"{NAME}-{version}/{name}")
                 entry.size = len(data)
@@ -169,6 +172,40 @@ class Release(unittest.TestCase):
         result = self.run_script("0.1.0", published=False, crate_url=missing)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Couldn't download", result.stdout)
+        self.assertIsNone(self.tagged("0.1.0"))
+
+    def test_dirty_crate_without_a_commit_says_no_commit_is_recorded(self):
+        self.release_0_1()
+        url = self.crate("0.1.0", {"git": {"dirty": True}})
+        result = self.run_script("0.1.0", published=False, crate_url=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("doesn't record the commit", result.stdout)
+        self.assertIsNone(self.tagged("0.1.0"))
+
+    def test_unreadable_vcs_info_tags_nothing_and_says_why(self):
+        self.release_0_1()
+        url = self.crate("0.1.0", b'{"git": {"sha1": ')
+        result = self.run_script("0.1.0", published=False, crate_url=url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't be read", result.stdout)
+        self.assertIsNone(self.tagged("0.1.0"))
+
+    def test_corrupt_download_fails_the_step(self):
+        self.release_0_1()
+        corrupt = Path(self.tmp.name) / "corrupt.crate"
+        corrupt.write_bytes(b"<html>Service Unavailable</html>")
+        result = self.run_script("0.1.0", published=False, crate_url=corrupt.as_uri())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("isn't a readable crate", result.stdout)
+        self.assertIsNone(self.tagged("0.1.0"))
+
+    def test_unreachable_origin_fails_the_step(self):
+        # A network or auth error must not pass for "not tagged yet".
+        self.release_0_1()
+        self.git(self.repo, "remote", "set-url", "origin", str(Path(self.tmp.name) / "gone.git"))
+        result = self.run_script("0.1.0", published=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Couldn't check", result.stdout)
         self.assertIsNone(self.tagged("0.1.0"))
 
 

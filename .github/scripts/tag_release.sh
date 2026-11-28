@@ -16,10 +16,21 @@
 set -euo pipefail
 
 tag="v$VERSION"
-if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-  echo "$tag already exists; nothing to do."
-  exit 0
-fi
+# --exit-code: 0 if the tag exists, 2 if it doesn't, anything else is an error
+# (network, auth) that mustn't pass for "not tagged yet".
+found=0
+git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || found=$?
+case $found in
+  0)
+    echo "$tag already exists; nothing to do."
+    exit 0
+    ;;
+  2) ;;
+  *)
+    echo "::error::Couldn't check whether $tag exists on origin (git ls-remote exited with $found)."
+    exit 1
+    ;;
+esac
 
 if [ "${PUBLISHED:-false}" = true ]; then
   commit=$(git rev-parse HEAD)
@@ -34,19 +45,28 @@ else
     echo "::error::Couldn't download $url to find the commit $NAME $VERSION was published from."
     exit 1
   fi
+  if ! tar -tzf "$tmp/crate" >/dev/null 2>&1; then
+    # Most likely a bad download; fail so a re-run can tag it.
+    echo "::error::$url isn't a readable crate, so the commit $NAME $VERSION was published from is unknown."
+    exit 1
+  fi
   info=$(tar -xzOf "$tmp/crate" "$NAME-$VERSION/.cargo_vcs_info.json" 2>/dev/null || true)
   [ -n "$info" ] || info='{}'
-  commit=$(jq -r '.git.sha1 // empty' <<<"$info")
-  if [ "$(jq -r '.git.dirty // false' <<<"$info")" = true ]; then
+  if ! commit=$(jq -r '.git.sha1 // empty' <<<"$info" 2>/dev/null) ||
+    ! dirty=$(jq -r '.git.dirty // false' <<<"$info" 2>/dev/null); then
+    echo "::warning::$NAME $VERSION's .cargo_vcs_info.json couldn't be read, so $tag wasn't created."
+    exit 0
+  fi
+  if [ -z "$commit" ]; then
+    echo "::warning::$NAME $VERSION doesn't record the commit it was published from, so $tag wasn't created."
+    exit 0
+  fi
+  if [ "$dirty" = true ]; then
     echo "::warning::$NAME $VERSION was published from uncommitted changes on top of $commit, so $tag wasn't created."
     exit 0
   fi
 fi
 
-if [ -z "$commit" ]; then
-  echo "::warning::$NAME $VERSION doesn't record the commit it was published from, so $tag wasn't created."
-  exit 0
-fi
 if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
   echo "::warning::$NAME $VERSION was published from $commit, which isn't in this repository, so $tag wasn't created."
   exit 0
