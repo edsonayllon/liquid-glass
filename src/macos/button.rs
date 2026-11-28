@@ -16,10 +16,17 @@ type Callback = Box<dyn Fn()>;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements. The ivar is only read
-    // on the main thread, which `MainThreadOnly` enforces.
+    // on the main thread, which `MainThreadOnly` enforces. The class name
+    // carries the crate's major and minor version (see flipped.rs).
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "LiquidGlassRust_0_1_ActionTarget"]
+    #[name = concat!(
+        "LiquidGlassRust_",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        "_",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        "_ActionTarget"
+    )]
     #[ivars = Callback]
     struct ActionTarget;
 

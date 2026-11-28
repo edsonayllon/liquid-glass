@@ -11,11 +11,18 @@ use objc2_foundation::{NSObject, NSPoint};
 define_class!(
     // SAFETY: NSView has no subclassing requirements beyond main-thread use,
     // which `MainThreadOnly` enforces. The class name carries the crate's
-    // major/minor version so two copies of the crate in one binary don't
-    // collide when registering it.
+    // major and minor version, read from Cargo.toml, so two semver-
+    // incompatible copies of the crate in one binary don't collide when
+    // registering it.
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "LiquidGlassRust_0_1_FlippedView"]
+    #[name = concat!(
+        "LiquidGlassRust_",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        "_",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        "_FlippedView"
+    )]
     /// The ivar is whether the view is click-through.
     #[ivars = bool]
     pub(crate) struct FlippedView;
