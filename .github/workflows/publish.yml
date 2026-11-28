@@ -1,0 +1,95 @@
+# Publishes the crate to crates.io when a version that isn't published yet
+# lands on `release` (i.e. when a release PR is merged with a version bump),
+# and tags the commit it was published from. Merges that don't bump the
+# version publish nothing.
+#
+# Needs the repository secret CARGO_REGISTRY_TOKEN: a crates.io API token with
+# the publish-new and publish-update scopes.
+#
+# It only ever publishes from `release`: started by hand from any other branch
+# (the "Run workflow" picker defaults to `main`), the job is skipped.
+#
+# Cost: one Linux job of about 2-3 minutes per push to `release`.
+
+name: Publish
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  # Never cancel a publish halfway; queue the next one instead.
+  cancel-in-progress: false
+
+permissions:
+  contents: write # to push the version tag
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          fetch-depth: 0 # a later run may tag an older commit
+
+      - name: Read name and version
+        id: crate
+        timeout-minutes: 2
+        run: |
+          meta=$(cargo metadata --no-deps --format-version 1)
+          echo "name=$(jq -r '.packages[0].name' <<<"$meta")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r '.packages[0].version' <<<"$meta")" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already on crates.io
+        id: check
+        timeout-minutes: 1
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+            -A 'liquid-glass publish workflow (github.com/edsonayllon/liquid-glass)' \
+            "https://crates.io/api/v1/crates/${{ steps.crate.outputs.name }}/${{ steps.crate.outputs.version }}")
+          if [ "$status" = "200" ]; then
+            echo "${{ steps.crate.outputs.name }} ${{ steps.crate.outputs.version }} is already published; nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = "404" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::crates.io returned HTTP $status"
+            exit 1
+          fi
+
+      # `cargo publish` verifies the package by building it here on Linux,
+      # where everything under `cfg(target_os = "macos")` is left out. Check
+      # the macOS code too, since a published version can't be replaced.
+      - name: Add the macOS target
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 2
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Check the macOS code
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 4
+        run: cargo check --locked --target aarch64-apple-darwin --lib
+
+      - name: Publish to crates.io
+        if: steps.check.outputs.publish == 'true'
+        timeout-minutes: 6
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+      # Tags the commit the version was published from (see
+      # .github/scripts/tag_release.sh, tested in the Check workflow). Every
+      # run can do this safely, so a re-run of any kind, or the next push,
+      # adds a tag whose push failed, always on the published commit.
+      - name: Tag the release
+        timeout-minutes: 3
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+          PUBLISHED: ${{ steps.check.outputs.publish }}
+        run: .github/scripts/tag_release.sh
