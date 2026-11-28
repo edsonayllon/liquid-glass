@@ -64,9 +64,11 @@ pub use objc2::MainThreadMarker;
 /// The raw AppKit types, for anything this crate doesn't wrap yet.
 pub use objc2_app_kit::NSView;
 
-use objc2::runtime::AnyClass;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::NSColor;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 
 use crate::{Color, Rect};
 
@@ -126,56 +128,52 @@ impl From<raw_window_handle::HandleError> for Error {
     }
 }
 
-thread_local! {
-    /// How many of this crate's callbacks (e.g. a button's click) are
-    /// running on this thread.
-    static CALLBACK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and this is only
+    // used on the main thread, which `MainThreadOnly` enforces.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = class_name!("DeferredRelease")]
+    struct DeferredRelease;
 
-/// Marks a callback as running until the guard is dropped (see
-/// [`remove_view`]).
-pub(crate) struct InCallback;
-
-impl InCallback {
-    pub(crate) fn enter() -> Self {
-        CALLBACK_DEPTH.with(|d| d.set(d.get() + 1));
-        InCallback
+    impl DeferredRelease {
+        /// Does nothing: the run loop's perform request holds the view (its
+        /// argument) until this runs, and releases it afterwards.
+        #[unsafe(method(releaseView:))]
+        fn release_view(&self, _view: Option<&AnyObject>) {}
     }
-}
+);
 
-impl Drop for InCallback {
-    fn drop(&mut self) {
-        CALLBACK_DEPTH.with(|d| d.set(d.get() - 1));
-    }
-}
-
-/// Removes a dropped element's (or the overlay's) view from the window and
-/// lets it go.
+/// Removes a dropped element's (or the overlay's) view from the window at
+/// once, and releases the view itself on the main run loop's next pass in its
+/// default mode.
 ///
-/// The view may be one AppKit is still working on when it's dropped:
-/// - from inside one of this crate's callbacks, e.g. a button dropped in its
-///   own click;
-/// - from other code while AppKit tracks the mouse or a context menu (its
-///   loop runs in the event-tracking mode), e.g. a timer that fires while the
-///   mouse is held on a button.
-///
-/// In those cases it's autoreleased, so AppKit frees it when it's done.
-/// Anywhere else it's released on the spot, so an app that builds and drops
-/// elements outside AppKit's event handling (e.g. pumping its own loop with
-/// no autorelease pool) doesn't leak them.
+/// The view may be one AppKit is still working on when it's dropped: a button
+/// dropped in its own click, a label dropped by an app handler that AppKit
+/// called while forwarding a click on it, or anything dropped by a timer while
+/// the mouse is held down. AppKit's mouse and menu tracking loops run in other
+/// run-loop modes, so a default-mode pass only comes once the current event,
+/// and any tracking, is over. This doesn't depend on autorelease pools, so
+/// nothing leaks when elements are dropped outside AppKit's event handling
+/// either: they're released the next time the app's event loop runs (or at
+/// exit, if it never does again).
 pub(crate) fn remove_view(view: &NSView) {
     view.removeFromSuperview();
-    if CALLBACK_DEPTH.with(|d| d.get()) > 0 || in_event_tracking() {
-        let _ = objc2::rc::Retained::autorelease_ptr(objc2::Message::retain(view));
+    let mtm = objc2::MainThreadMarker::from(view);
+    let releaser = DeferredRelease::alloc(mtm).set_ivars(());
+    // SAFETY: NSObject's init.
+    let releaser: Retained<DeferredRelease> = unsafe { msg_send![super(releaser), init] };
+    // SAFETY: releaseView: takes one object. performSelector:withObject:
+    // afterDelay: (default run-loop mode) retains the target and the view
+    // until it has run.
+    unsafe {
+        let _: () = msg_send![
+            &*releaser,
+            performSelector: sel!(releaseView:),
+            withObject: view,
+            afterDelay: 0.0f64
+        ];
     }
-}
-
-/// Whether the main run loop is running AppKit's mouse or menu tracking.
-fn in_event_tracking() -> bool {
-    let mode = objc2_foundation::NSRunLoop::currentRunLoop().currentMode();
-    // SAFETY: NSEventTrackingRunLoopMode is an immutable AppKit constant.
-    let tracking = unsafe { objc2_app_kit::NSEventTrackingRunLoopMode };
-    mode.is_some_and(|m| m.isEqualToString(tracking))
 }
 
 pub(crate) fn native_glass_available() -> bool {

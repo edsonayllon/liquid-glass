@@ -26,15 +26,12 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSObject",
-    "NSObjCRuntime",
-    "NSRunLoop",
     "NSString",
     "NSGeometry",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
-    "NSApplication",
     "NSButton",
     "NSButtonCell",
     "NSCell",
@@ -74,6 +71,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSDate",
+    "NSObjCRuntime",
+    "NSRunLoop",
     "NSString",
 ] }
 

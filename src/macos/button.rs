@@ -8,7 +8,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 
-use super::{native_glass_available, ns_color, InCallback};
+use super::{native_glass_available, ns_color};
 use crate::{Color, Prominence, Shape};
 
 type Callback = Box<dyn Fn()>;
@@ -27,11 +27,9 @@ define_class!(
         fn fire(&self, _sender: Option<&AnyObject>) {
             // The callback may drop its own GlassButton, which releases this
             // target. Holding it for the call keeps the closure alive until it
-            // returns, without relying on AppKit to retain it. Marking the
-            // callback lets an element dropped in it, the button included,
-            // outlive AppKit's handling of this click (see `remove_view`).
+            // returns, without relying on AppKit to retain it. (The button's
+            // view outlives the click: see `remove_view`.)
             let this = self.retain();
-            let _in_callback = InCallback::enter();
             // Unwinding into Objective-C is undefined behavior, so a panicking
             // callback aborts instead.
             if catch_unwind(AssertUnwindSafe(|| (this.ivars())())).is_err() {

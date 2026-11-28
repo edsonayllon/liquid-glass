@@ -26,7 +26,7 @@ fn main() {
     macos::title_after_symbol_shows_title(mtm);
     macos::title_without_symbol_has_no_image_position(mtm);
     macos::callback_can_drop_its_own_button(mtm);
-    macos::dropped_elements_are_freed_at_once_outside_callbacks(mtm);
+    macos::dropped_elements_are_freed_on_the_next_run_loop_pass(mtm);
     macos::elements_dropped_in_a_callback_outlive_it(mtm);
     macos::elements_dropped_during_mouse_tracking_outlive_it(mtm);
     macos::class_names_carry_the_crate_version(mtm);
@@ -214,10 +214,10 @@ mod macos {
                 let n = self.ivars();
                 n.set(n.get() + 1);
                 // Cancelling here can come before AppKit's menu loop starts,
-                // and is then ignored. Also cancel from the run loop once
-                // that loop is spinning: the common modes include AppKit's
-                // event-tracking mode.
-                menu.cancelTrackingWithoutAnimation();
+                // and is then ignored. So cancel from the run loop once that
+                // loop is spinning (the common modes include AppKit's
+                // event-tracking mode). Only this one request is made per
+                // open, so none is left over for a later menu.
                 let modes =
                     objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str(
                         "kCFRunLoopCommonModes",
@@ -373,16 +373,29 @@ mod macos {
         })
     }
 
-    pub fn dropped_elements_are_freed_at_once_outside_callbacks(mtm: MainThreadMarker) {
+    /// Runs the main run loop in its default mode, as the app's event loop
+    /// does between events, until `done` holds (or 2 s pass).
+    fn run_event_loop_until(done: impl Fn() -> bool) {
+        // SAFETY: NSDefaultRunLoopMode is an immutable Foundation constant.
+        let mode = unsafe { objc2_foundation::NSDefaultRunLoopMode };
+        let start = std::time::Instant::now();
+        while !done() && start.elapsed().as_secs_f64() < 2.0 {
+            let soon = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05);
+            objc2_foundation::NSRunLoop::currentRunLoop().runMode_beforeDate(mode, &soon);
+        }
+    }
+
+    pub fn dropped_elements_are_freed_on_the_next_run_loop_pass(mtm: MainThreadMarker) {
         // No autorelease pool here, as in an app that pumps its own loop:
-        // anything autoreleased now would never be freed.
+        // the release mustn't depend on one being drained.
         let (label, watch) = lone_label(mtm);
-        assert!(watch.load().is_some());
         drop(label);
         assert!(
-            watch.load().is_none(),
-            "an element dropped outside a callback is freed at once"
+            watch.load().is_some(),
+            "a dropped element's view lives until the event loop runs again"
         );
+        run_event_loop_until(|| watch.load().is_none());
+        assert!(watch.load().is_none(), "and is freed once it has");
     }
 
     pub fn elements_dropped_in_a_callback_outlive_it(mtm: MainThreadMarker) {
@@ -406,6 +419,7 @@ mod macos {
             Some(true),
             "an element dropped in a callback lives until AppKit is done with the event"
         );
+        run_event_loop_until(|| watch.load().is_none());
         assert!(
             watch.load().is_none(),
             "and is freed once AppKit is done with it"
@@ -472,9 +486,22 @@ mod macos {
             Some(true),
             "an element dropped during mouse tracking lives until AppKit is done"
         );
+        // The tracking loop keeps going, draining its own autorelease pools
+        // on every pass: the view must survive those too.
+        for _ in 0..5 {
+            objc2::rc::autoreleasepool(|_| {
+                let soon = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.02);
+                objc2_foundation::NSRunLoop::currentRunLoop().runMode_beforeDate(tracking, &soon);
+            });
+        }
+        assert!(
+            watch.load().is_some(),
+            "it lives on while the tracking loop runs and drains its pools"
+        );
+        run_event_loop_until(|| watch.load().is_none());
         assert!(
             watch.load().is_none(),
-            "and is freed once AppKit is done with it"
+            "and is freed once the event loop runs again after tracking"
         );
     }
 
