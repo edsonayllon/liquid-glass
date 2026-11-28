@@ -1,4 +1,4 @@
-# liquid-glass-rust
+# liquid-glass
 
 Native macOS **Liquid Glass** UI elements for Rust apps.
 
@@ -26,9 +26,8 @@ the crate is pure Rust on top of [`objc2`](https://crates.io/crates/objc2).
 
 ## Usage
 
-```toml
-[dependencies]
-liquid-glass-rust = { git = "https://github.com/edsonayllon/liquid-glass-rust" }
+```sh
+cargo add liquid-glass
 ```
 
 ```rust

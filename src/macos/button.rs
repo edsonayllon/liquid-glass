@@ -29,7 +29,7 @@ define_class!(
             // Unwinding into Objective-C is undefined behavior, so a panicking
             // callback aborts instead.
             if catch_unwind(AssertUnwindSafe(|| (self.ivars())())).is_err() {
-                eprintln!("liquid-glass-rust: a button callback panicked; aborting");
+                eprintln!("liquid-glass: a button callback panicked; aborting");
                 std::process::abort();
             }
         }

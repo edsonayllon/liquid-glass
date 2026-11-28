@@ -43,7 +43,7 @@ jobs:
         timeout-minutes: 1
         run: |
           status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
-            -A 'liquid-glass-rust publish workflow (github.com/edsonayllon/liquid-glass-rust)' \
+            -A 'liquid-glass publish workflow (github.com/edsonayllon/liquid-glass)' \
             "https://crates.io/api/v1/crates/${{ steps.crate.outputs.name }}/${{ steps.crate.outputs.version }}")
           if [ "$status" = "200" ]; then
             echo "${{ steps.crate.outputs.name }} ${{ steps.crate.outputs.version }} is already published; nothing to do."

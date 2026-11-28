@@ -1,13 +1,13 @@
 [package]
-name = "liquid-glass-rust"
+name = "liquid-glass"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Native macOS Liquid Glass UI elements (NSGlassEffectView, glass buttons) for any Rust window via raw-window-handle"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/edsonayllon/liquid-glass-rust"
+repository = "https://github.com/edsonayllon/liquid-glass"
 readme = "README.md"
-keywords = ["macos", "liquid-glass", "appkit", "gui", "native"]
+keywords = ["liquid-glass", "macos", "appkit", "egui", "winit"]
 categories = ["gui", "os::macos-apis", "api-bindings"]
 exclude = ["/.github", "/docs"]
 
