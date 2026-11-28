@@ -58,6 +58,6 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
-        self.view.removeFromSuperview();
+        super::remove_view(&self.view);
     }
 }

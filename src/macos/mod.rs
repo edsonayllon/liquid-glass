@@ -20,14 +20,14 @@ macro_rules! class_name {
 
 /// Implements [`Element`] for a type whose native view is `$view` (an
 /// expression over `$this`), plus the `Drop` that removes that view from the
-/// window. Every element type goes through this, so none can forget either.
-///
-/// The view is released at the end of the current event (autoreleased), not
-/// on the spot: an element may be dropped from code AppKit is running on that
-/// very view, e.g. a button's own click callback or a timer while the mouse is
-/// held on it, and AppKit doesn't promise to keep it alive meanwhile.
+/// window (see [`remove_view`]). Every element type goes through this, so
+/// none can forget either. `on_drop` runs first, for anything else a type
+/// must undo.
 macro_rules! element {
     ($ty:ty, |$this:ident| $view:expr) => {
+        element!($ty, |$this| $view, on_drop: |_this| {});
+    };
+    ($ty:ty, |$this:ident| $view:expr, on_drop: |$dropped:ident| $on_drop:block) => {
         impl $crate::macos::Element for $ty {
             fn ns_view(&self) -> &objc2_app_kit::NSView {
                 let $this = self;
@@ -37,9 +37,11 @@ macro_rules! element {
 
         impl Drop for $ty {
             fn drop(&mut self) {
-                let view = $crate::macos::Element::ns_view(self);
-                view.removeFromSuperview();
-                let _ = objc2::rc::Retained::autorelease_ptr(objc2::Message::retain(view));
+                {
+                    let $dropped = &*self;
+                    $on_drop
+                }
+                $crate::macos::remove_view($crate::macos::Element::ns_view(self));
             }
         }
     };
@@ -121,6 +123,45 @@ impl std::error::Error for Error {
 impl From<raw_window_handle::HandleError> for Error {
     fn from(e: raw_window_handle::HandleError) -> Self {
         Error::WindowHandle(e)
+    }
+}
+
+thread_local! {
+    /// How many of this crate's callbacks (e.g. a button's click) are
+    /// running on this thread.
+    static CALLBACK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks a callback as running until the guard is dropped (see
+/// [`remove_view`]).
+pub(crate) struct InCallback;
+
+impl InCallback {
+    pub(crate) fn enter() -> Self {
+        CALLBACK_DEPTH.with(|d| d.set(d.get() + 1));
+        InCallback
+    }
+}
+
+impl Drop for InCallback {
+    fn drop(&mut self) {
+        CALLBACK_DEPTH.with(|d| d.set(d.get() - 1));
+    }
+}
+
+/// Removes a dropped element's (or the overlay's) view from the window and
+/// lets it go.
+///
+/// Dropped from inside one of this crate's callbacks, the view may be the one
+/// AppKit is still handling an event on (a button dropped in its own click),
+/// so it's autoreleased: AppKit frees it when it's done with that event.
+/// Anywhere else it's released on the spot, so an app that builds and drops
+/// elements outside AppKit's event handling (e.g. pumping its own loop with
+/// no autorelease pool) doesn't leak them.
+pub(crate) fn remove_view(view: &NSView) {
+    view.removeFromSuperview();
+    if CALLBACK_DEPTH.with(|d| d.get()) > 0 {
+        let _ = objc2::rc::Retained::autorelease_ptr(objc2::Message::retain(view));
     }
 }
 
