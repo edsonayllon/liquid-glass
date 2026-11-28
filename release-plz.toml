@@ -1,0 +1,11 @@
+# release-plz (https://release-plz.dev/docs/config).
+#
+# On `main`, `release-plz update` bumps the version in Cargo.toml from the
+# conventional commits since the last release and writes CHANGELOG.md. On
+# `release`, the Publish workflow runs `release-plz release`, which publishes
+# the version, tags it `vX.Y.Z` and creates the GitHub release.
+
+[workspace]
+# Stop a stuck publish well inside the workflow step's 8-minute timeout
+# (release-plz waits up to 30 minutes by default).
+publish_timeout = "5m"

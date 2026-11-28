@@ -89,11 +89,20 @@ Contributions are welcome.
 
 ## Releasing
 
-`main` is the integration branch. To release, bump `version` in `Cargo.toml` on `main`, run `cargo test` on a Mac (the
-AppKit tests in `tests/appkit.rs` need one), open a PR from `main` into `release`, and merge it once the
-[check workflow](.github/workflows/check.yml) passes. The [publish workflow](.github/workflows/publish.yml) then
-publishes that version to crates.io and tags it `vX.Y.Z`. Merges that don't change the version publish nothing, and the
-publish workflow never runs from any branch but `release`.
+`main` is the integration branch, and releases are made with [release-plz](https://release-plz.dev). Commit messages
+follow [Conventional Commits](https://www.conventionalcommits.org/) (`fix:`, `feat:`, `feat!:` ...), which is what
+release-plz reads to choose the next version.
+
+1. On `main`, run `release-plz update` (install it with `cargo install --locked release-plz`). It bumps `version` in
+   `Cargo.toml` and adds the release to `CHANGELOG.md`. While the version is 0.x, a breaking change bumps the minor
+   (0.1.0 → 0.2.0) and anything else the patch (0.1.0 → 0.1.1); from 1.0 on, a `feat` bumps the minor and a breaking
+   change the major. Read both files, edit if needed, and commit.
+2. Run `cargo test` on a Mac (the AppKit tests in `tests/appkit.rs` need one).
+3. Open a PR from `main` into `release`, and merge it once the [check workflow](.github/workflows/check.yml) passes.
+
+The [publish workflow](.github/workflows/publish.yml) then runs `release-plz release`: it publishes that version to
+crates.io, tags it `vX.Y.Z`, and creates a GitHub release with its changelog entry. Merges that don't change the version
+publish nothing, and the publish workflow never runs from any branch but `release`.
 
 ## Related projects
 

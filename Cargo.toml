@@ -9,7 +9,7 @@ repository = "https://github.com/edsonayllon/liquid-glass"
 readme = "README.md"
 keywords = ["liquid-glass", "macos", "appkit", "egui", "winit"]
 categories = ["gui", "os::macos-apis", "api-bindings"]
-exclude = ["/.github", "/docs"]
+exclude = ["/.github", "/docs", "/release-plz.toml"]
 
 [lib]
 name = "liquid_glass"

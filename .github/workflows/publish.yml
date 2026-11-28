@@ -1,7 +1,11 @@
-# Publishes the crate to crates.io when a version that isn't published yet
-# lands on `release` (i.e. when a release PR is merged with a version bump),
-# and tags the commit it was published from. Merges that don't bump the
-# version publish nothing.
+# Releases the crate with release-plz when a version that isn't on crates.io
+# yet lands on `release` (i.e. when a release PR is merged with a version
+# bump): `cargo publish`, a `vX.Y.Z` tag on the commit, and a GitHub release
+# whose notes are that version's CHANGELOG.md entry. Merges that don't bump
+# the version publish nothing.
+#
+# The version bump and the changelog are written on `main` before the release
+# PR, with `release-plz update` (see the README's Releasing section).
 #
 # Needs the repository secret CARGO_REGISTRY_TOKEN: a crates.io API token with
 # the publish-new and publish-update scopes.
@@ -24,18 +28,19 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write # to push the version tag
+  contents: write # to push the version tag and create the GitHub release
+  pull-requests: read # release-plz looks up the PR a commit came from
 
 jobs:
   publish:
     if: github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         timeout-minutes: 2
         with:
-          fetch-depth: 0 # a later run may tag an older commit
+          fetch-depth: 0 # release-plz reads the history; a later run may tag an older commit
 
       - name: Read name and version
         id: crate
@@ -75,17 +80,24 @@ jobs:
         timeout-minutes: 4
         run: cargo check --locked --target aarch64-apple-darwin --lib
 
-      - name: Publish to crates.io
+      # Publishes, then tags the commit and creates the GitHub release.
+      # release-plz's own publish wait is capped in release-plz.toml.
+      - name: Publish with release-plz
         if: steps.check.outputs.publish == 'true'
-        timeout-minutes: 6
+        timeout-minutes: 8
+        uses: release-plz/action@v0.5.148
+        with:
+          command: release
+          version: 0.4.3
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked
 
-      # Tags the commit the version was published from (see
-      # .github/scripts/tag_release.sh, tested in the Check workflow). Every
-      # run can do this safely, so a re-run of any kind, or the next push,
-      # adds a tag whose push failed, always on the published commit.
+      # A backstop for the tag: if release-plz published but its tag push
+      # failed, a re-run skips release-plz (the version is on crates.io) and
+      # this adds the tag on the commit the crate was published from (see
+      # .github/scripts/tag_release.sh, tested in the Check workflow). When
+      # release-plz tagged it, this finds the tag and does nothing.
       - name: Tag the release
         timeout-minutes: 3
         env:
