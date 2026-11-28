@@ -146,4 +146,14 @@ impl GlassButton {
     }
 }
 
-element!(GlassButton, |this| &this.button);
+element!(GlassButton, |this| &this.button, on_drop: |this| {
+    // The target is freed with this struct, while the NSButton may live on
+    // until AppKit finishes the current event. Disarm it, so a click that
+    // completes meanwhile does nothing instead of sending `fire:` up the
+    // responder chain.
+    // SAFETY: a nil target and action are allowed.
+    unsafe {
+        this.button.setTarget(None);
+        this.button.setAction(None);
+    }
+});
