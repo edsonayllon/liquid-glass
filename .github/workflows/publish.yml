@@ -1,6 +1,7 @@
 # Publishes the crate to crates.io when a version that isn't published yet
-# lands on `release` (i.e. when a release PR is merged with a version bump).
-# Merges that don't bump the version in Cargo.toml do nothing.
+# lands on `release` (i.e. when a release PR is merged with a version bump),
+# and tags the `release` commit that brought that version in. Merges that
+# don't bump the version publish nothing.
 #
 # Needs the repository secret CARGO_REGISTRY_TOKEN: a crates.io API token with
 # the publish-new and publish-update scopes.
@@ -33,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 2
+        with:
+          fetch-depth: 0 # the tag step looks back through `release`'s history
 
       - name: Read name and version
         id: crate
@@ -79,38 +82,27 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked
 
-      # Lets a re-run tag the version when the first run published it but
-      # couldn't push the tag. Only a push that changed the version may tag it,
-      # so a missing tag for an older version never lands on an unrelated
-      # commit.
-      - name: Did this push change the version?
-        id: bump
-        if: github.event_name == 'push'
-        timeout-minutes: 1
+      # Tags the `release` commit that brought this version in: the newest
+      # commit in release's own history (first parents, so a merge counts as
+      # one change) whose diff sets this version in Cargo.toml. Every run can
+      # do this safely, so a re-run of any kind, or the next push, adds a tag
+      # whose push failed, and it always lands on the commit that was
+      # published, never on whatever is newest.
+      - name: Tag the release
+        timeout-minutes: 2
         env:
-          BEFORE: ${{ github.event.before }}
           VERSION: ${{ steps.crate.outputs.version }}
         run: |
-          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-            bumped=true # the branch's first push
-          elif git fetch --quiet --depth=1 origin "$BEFORE"; then
-            # No Cargo.toml before (e.g. the first release) counts as a change.
-            old=$( (git show "$BEFORE:Cargo.toml" 2>/dev/null || true) | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
-            if [ "$old" = "$VERSION" ]; then bumped=false; else bumped=true; fi
-          else
-            echo "::notice::Couldn't fetch $BEFORE; treating the version as unchanged."
-            bumped=false
-          fi
-          echo "bumped=$bumped" >> "$GITHUB_OUTPUT"
-
-      - name: Tag the release
-        if: steps.check.outputs.publish == 'true' || steps.bump.outputs.bumped == 'true'
-        timeout-minutes: 1
-        run: |
-          tag="v${{ steps.crate.outputs.version }}"
+          tag="v$VERSION"
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "$tag already exists; nothing to do."
             exit 0
           fi
-          git tag "$tag"
+          pattern="^version *= *\"${VERSION//./\\.}\""
+          commit=$(git log --first-parent --diff-merges=first-parent --no-patch -1 --format=%H -G "$pattern" -- Cargo.toml)
+          if [ -z "$commit" ]; then
+            echo "::warning::Couldn't find the commit that set version $VERSION in Cargo.toml, so $tag wasn't created."
+            exit 0
+          fi
+          git tag "$tag" "$commit"
           git push origin "$tag"
