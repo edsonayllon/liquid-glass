@@ -1,11 +1,11 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel, MainThreadMarker};
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSGlassEffectContainerView, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
+    NSGlassEffectContainerView, NSGlassEffectView, NSGlassEffectViewStyle, NSResponder, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
-use objc2_foundation::NSObjectProtocol;
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint};
 
 use super::flipped::FlippedView;
 use super::{add_child, native_glass_available, ns_color, Element};
@@ -146,10 +146,49 @@ pub struct GlassContainer {
     content: Retained<FlippedView>,
 }
 
+define_class!(
+    // SAFETY: NSGlassEffectContainerView has no subclassing requirements
+    // beyond main-thread use, which `MainThreadOnly` enforces. The class is
+    // registered on first use, which only happens on macOS 26 and later,
+    // where its superclass exists. The name carries the crate's major and
+    // minor version (see flipped.rs).
+    #[unsafe(super(NSGlassEffectContainerView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = concat!(
+        "LiquidGlassRust_",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        "_",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        "_GlassContainerView"
+    )]
+    struct ClickThroughContainer;
+
+    impl ClickThroughContainer {
+        /// Never returns itself, only an element under the point. Otherwise a
+        /// click in a gap lands on the container, which refuses the click that
+        /// activates a window, so the renderer behind never gets it.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            let me: &NSView = self;
+            hit.filter(|v| !std::ptr::eq(&**v, me))
+        }
+    }
+);
+
+impl ClickThroughContainer {
+    fn new_as_container(mtm: MainThreadMarker) -> Retained<NSGlassEffectContainerView> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSView's initializer chain starts at init.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.into_super()
+    }
+}
+
 impl GlassContainer {
     pub fn new(mtm: MainThreadMarker) -> Self {
         if native_glass_available() {
-            let container = NSGlassEffectContainerView::new(mtm);
+            let container = ClickThroughContainer::new_as_container(mtm);
             let root = Retained::clone(&container).into_super();
             let content = FlippedView::filling(mtm, &root, true);
             container.setContentView(Some(&content));
