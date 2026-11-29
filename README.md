@@ -1,5 +1,9 @@
 # liquid-glass
 
+[![crates.io](https://img.shields.io/crates/v/liquid-glass.svg)](https://crates.io/crates/liquid-glass)
+[![docs.rs](https://img.shields.io/docsrs/liquid-glass)](https://docs.rs/liquid-glass)
+[![license](https://img.shields.io/crates/l/liquid-glass.svg)](#license)
+
 Native macOS **Liquid Glass** UI elements for Rust apps.
 
 Swift apps get Apple's Liquid Glass look for free. This crate gives the same native AppKit elements to Rust apps, whatever
