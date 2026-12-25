@@ -96,7 +96,7 @@ jobs:
       # A backstop for the tag: if release-plz published but its tag push
       # failed, a re-run skips release-plz (the version is on crates.io) and
       # this adds the tag on the commit the crate was published from (see
-      # .github/scripts/tag_release.sh, tested in the Check workflow). When
+      # .github/scripts/tag_release.sh, tested by test_tag_release.py beside it). When
       # release-plz tagged it, this finds the tag and does nothing.
       - name: Tag the release
         timeout-minutes: 3

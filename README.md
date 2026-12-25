@@ -101,8 +101,10 @@ release-plz reads to choose the next version.
    `Cargo.toml` and adds the release to `CHANGELOG.md`. While the version is 0.x, a breaking change bumps the minor
    (0.1.0 → 0.2.0) and anything else the patch (0.1.0 → 0.1.1); from 1.0 on, a `feat` bumps the minor and a breaking
    change the major. Read both files, edit if needed, and commit.
-2. Run `cargo test` on a Mac (the AppKit tests in `tests/appkit.rs` need one).
-3. Open a PR from `main` into `release`, and merge it once the [check workflow](.github/workflows/check.yml) passes.
+2. On a Mac (the AppKit tests in `tests/appkit.rs` need one), run `cargo test --locked`,
+   `cargo clippy --locked --all-targets -- -D warnings` and `python3 .github/scripts/test_tag_release.py -v`. These
+   don't run in GitHub Actions.
+3. Open a PR from `main` into `release`, and merge it once they pass.
 
 The [publish workflow](.github/workflows/publish.yml) then runs `release-plz release`: it publishes that version to
 crates.io, tags it `vX.Y.Z`, and creates a GitHub release with its changelog entry. Merges that don't change the version
